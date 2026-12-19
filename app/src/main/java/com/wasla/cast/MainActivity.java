@@ -505,6 +505,7 @@ public class MainActivity extends Activity implements CastService.Listener {
         new Thread(() -> {
             final List<Renderer> dlna = Ssdp.discover(MainActivity.this, 4000);
             final List<LanDiscovery.Receiver> apps = LanDiscovery.discover(2500);
+            final Target previous = selected;
             ui.post(() -> {
                 found.clear();
                 for (LanDiscovery.Receiver r : apps) {
@@ -532,11 +533,27 @@ public class MainActivity extends Activity implements CastService.Listener {
                 } else {
                     tvDevicesHint.setVisibility(View.GONE);
                     lvDevices.setVisibility(View.VISIBLE);
-                    select(found.get(0));
+                    select(keepSelection(previous));
                     status("", null);
                 }
             });
         }, "wasla-discover").start();
+    }
+
+    /** After a rescan: the same screen stays selected; otherwise the app receiver wins. */
+    private Target keepSelection(Target previous) {
+        if (previous != null) {
+            for (Target t : found) {
+                if (previous.app && t.app
+                        && previous.receiver.host.equals(t.receiver.host)) return t;
+                if (!previous.app && !t.app
+                        && previous.renderer.location.equals(t.renderer.location)) return t;
+            }
+        }
+        for (Target t : found) {
+            if (t.app) return t;
+        }
+        return found.get(0);
     }
 
     private void select(Target t) {

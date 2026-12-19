@@ -148,10 +148,12 @@ public class CastService extends Service {
             String h = intent.getStringExtra("recvHost");
             if (h != null) recvHost = h;
             recvPort = intent.getIntExtra("recvPort", LanDiscovery.CONTROL_PORT);
-            if (videoUri != null && (appMode || r.avControl != null)) {
-                startCasting();
+            if (videoUri == null) {
+                status("مفيش فيديو مختار — اختار فيديو الأول");
+            } else if (!appMode && r.avControl == null) {
+                status("الشاشة دي مش بتقبل التحكم المباشر — جرّب تطبيق وصلة على التليفزيون");
             } else {
-                status("ناقص فيديو أو تليفزيون");
+                startCasting();
             }
         }
         return START_NOT_STICKY;
