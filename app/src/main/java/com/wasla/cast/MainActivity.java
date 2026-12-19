@@ -10,6 +10,7 @@ import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -17,14 +18,13 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.provider.OpenableColumns;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
-import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ListView;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -37,6 +37,14 @@ public class MainActivity extends Activity implements CastService.Listener {
     private static final int REQ_PICK = 41;
     private static final int REQ_NOTIF = 42;
 
+    private static final int BG = 0xFF0B0C0E;
+    private static final int CARD = 0xFF14161A;
+    private static final int STROKE = 0xFF23262B;
+    private static final int TEXT = 0xFFF2F3F5;
+    private static final int MUTED = 0xFF9BA0A8;
+    private static final int FAINT = 0xFF6A6F77;
+    private static final int ACCENT = 0xFF4CD08A;
+
     private final List<Renderer> found = new ArrayList<>();
     private final StringBuilder logBuf = new StringBuilder();
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -46,11 +54,10 @@ public class MainActivity extends Activity implements CastService.Listener {
     private Uri videoUri;
     private String videoName;
     private Renderer selected;
+    private boolean phoneAudio = false;
 
-    private TextView tvFile, tvTv, tvOffset, tvStatus, tvLog;
+    private TextView tvFile, tvTv, tvOffset, tvStatus, tvLog, tvDevicesHint, tvAudioTv, tvAudioPhone;
     private ListView lvDevices;
-    private RadioButton rbTv, rbPhone;
-    private RadioGroup rgAudio;
 
     private final ServiceConnection conn = new ServiceConnection() {
         @Override
@@ -61,10 +68,10 @@ public class MainActivity extends Activity implements CastService.Listener {
             if (videoUri == null && svc.getVideoUri() != null) {
                 videoUri = svc.getVideoUri();
                 videoName = svc.getVideoName();
-                tvFile.setText("الفيديو: " + videoName);
+                tvFile.setText(videoName);
+                tvFile.setTextColor(TEXT);
             }
-            boolean phone = "phone".equals(svc.getAudioMode());
-            rgAudio.check(phone ? rbPhone.getId() : rbTv.getId());
+            setPhoneAudio("phone".equals(svc.getAudioMode()), false);
             tvOffset.setText(offsetText(svc.getOffsetMs()));
         }
 
@@ -102,126 +109,126 @@ public class MainActivity extends Activity implements CastService.Listener {
 
     private void buildUi() {
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.parseColor("#0E0E0E"));
+        scroll.setBackgroundColor(BG);
         scroll.setFillViewport(true);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(20), dp(24), dp(20), dp(24));
+        root.setPadding(dp(22), dp(36), dp(22), dp(36));
         root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         scroll.addView(root);
 
-        root.addView(text("وصلة", 30, true, "#FFFFFF"));
-        TextView sub = text("الفيديو على التليفزيون، والصوت من التليفزيون ولا من الموبايل", 14, false, "#9A9A9A");
-        sub.setPadding(0, dp(4), 0, dp(18));
+        TextView title = view("وصلة", 27, Fonts.bold(this), TEXT);
+        root.addView(title);
+        TextView sub = view("الفيديو على التليفزيون، والصوت من التليفزيون ولا من الموبايل", 13, Fonts.light(this), MUTED);
+        sub.setPadding(0, dp(8), 0, dp(30));
         root.addView(sub);
 
-        Button pick = button("١ · اختار فيديو");
-        pick.setOnClickListener(v -> pickVideo());
-        root.addView(pick);
+        // 1 - the file
+        root.addView(sectionLabel("الفيديو"));
+        LinearLayout fileCard = card();
+        fileCard.setOnClickListener(v -> pickVideo());
+        TextView fileLabel = view("اختار فيديو من الموبايل", 15, Fonts.demi(this), TEXT);
+        fileCard.addView(fileLabel);
+        tvFile = view("مفيش فيديو مختار", 13, Fonts.regular(this), FAINT);
+        tvFile.setPadding(0, dp(6), 0, 0);
+        fileCard.addView(tvFile);
+        root.addView(fileCard);
 
-        tvFile = text("مفيش فيديو مختار", 13, false, "#BDBDBD");
-        tvFile.setPadding(0, dp(8), 0, dp(18));
-        root.addView(tvFile);
-
-        Button find = button("٢ · دوّر على التليفزيون");
-        find.setOnClickListener(v -> discover());
-        root.addView(find);
-
+        // 2 - the TV
+        root.addView(sectionLabel("التليفزيون"));
+        LinearLayout tvCard = card();
+        tvTv = view("لسه بدوّر", 15, Fonts.demi(this), TEXT);
+        tvCard.addView(tvTv);
+        tvDevicesHint = view("دوّر على التليفزيون على نفس الواي فاي", 13, Fonts.regular(this), FAINT);
+        tvDevicesHint.setPadding(0, dp(6), 0, 0);
+        tvCard.addView(tvDevicesHint);
         lvDevices = new ListView(this);
         lvDevices.setDivider(null);
+        lvDevices.setBackgroundColor(Color.TRANSPARENT);
         adapter = new ArrayAdapter<Renderer>(this, android.R.layout.simple_list_item_1, found) {
             @Override
             public View getView(int position, View convertView, ViewGroup parent) {
                 TextView v = (TextView) super.getView(position, convertView, parent);
-                v.setTextColor(Color.WHITE);
-                v.setTextSize(16);
-                v.setPadding(dp(8), dp(12), dp(8), dp(12));
+                v.setTextColor(TEXT);
+                v.setTextSize(15);
+                v.setTypeface(Fonts.regular(MainActivity.this));
+                v.setPadding(dp(2), dp(14), dp(2), dp(14));
                 return v;
             }
         };
         lvDevices.setAdapter(adapter);
-        lvDevices.setOnItemClickListener((parent, view, position, id) -> select(found.get(position)));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(150));
-        lp.topMargin = dp(6);
-        root.addView(lvDevices, lp);
+        lvDevices.setOnItemClickListener((parent, v, position, id) -> select(found.get(position)));
+        LinearLayout.LayoutParams listLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(140));
+        listLp.topMargin = dp(6);
+        lvDevices.setVisibility(View.GONE);
+        tvCard.addView(lvDevices, listLp);
+        TextView find = ghost("دوّر تاني");
+        find.setOnClickListener(v -> discover());
+        LinearLayout.LayoutParams findLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(42));
+        findLp.topMargin = dp(14);
+        tvCard.addView(find, findLp);
+        root.addView(tvCard);
 
-        tvTv = text("التليفزيون: —", 14, false, "#C8C8C8");
-        tvTv.setPadding(0, dp(10), 0, dp(14));
-        root.addView(tvTv);
+        // 3 - where the sound comes from
+        root.addView(sectionLabel("الصوت من"));
+        LinearLayout seg = new LinearLayout(this);
+        seg.setOrientation(LinearLayout.HORIZONTAL);
+        seg.setBackground(drawable(CARD, STROKE, 18));
+        seg.setPadding(dp(5), dp(5), dp(5), dp(5));
+        tvAudioTv = segment("التليفزيون");
+        tvAudioPhone = segment("الموبايل (هيدفون)");
+        LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        seg.addView(tvAudioTv, segLp);
+        LinearLayout.LayoutParams segLp2 = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        seg.addView(tvAudioPhone, segLp2);
+        tvAudioTv.setOnClickListener(v -> setPhoneAudio(false, true));
+        tvAudioPhone.setOnClickListener(v -> setPhoneAudio(true, true));
+        root.addView(seg);
 
-        Button play = button("٣ · شغّل على التليفزيون");
-        play.setOnClickListener(v -> play());
-        root.addView(play);
-
-        TextView audioLabel = text("الصوت يطلع من:", 14, true, "#FFFFFF");
-        audioLabel.setPadding(0, dp(18), 0, dp(6));
-        root.addView(audioLabel);
-
-        rgAudio = new RadioGroup(this);
-        rgAudio.setOrientation(RadioGroup.VERTICAL);
-        rbTv = radio("التليفزيون", true);
-        rbPhone = radio("الموبايل (هيدفون)", false);
-        rgAudio.addView(rbTv);
-        rgAudio.addView(rbPhone);
-        root.addView(rgAudio);
-        rgAudio.setOnCheckedChangeListener((group, checkedId) -> {
-            if (svc == null) return;
-            svc.setAudioMode(checkedId == rbPhone.getId() ? "phone" : "tv");
-        });
-
+        // 4 - sync
+        root.addView(sectionLabel("تظبيط الصوت والصورة"));
         LinearLayout syncRow = new LinearLayout(this);
         syncRow.setOrientation(LinearLayout.HORIZONTAL);
-        syncRow.setPadding(0, dp(16), 0, dp(4));
-        Button earlier = button("الصوت بدري −١ ث");
-        Button later = button("الصوت متأخر +١ ث");
-        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, dp(48), 1f);
-        half.rightMargin = dp(6);
-        syncRow.addView(earlier, half);
-        LinearLayout.LayoutParams half2 = new LinearLayout.LayoutParams(0, dp(48), 1f);
-        half2.leftMargin = dp(6);
-        syncRow.addView(later, half2);
+        TextView earlier = ghost("بدري ثانية");
+        TextView later = ghost("متأخر ثانية");
+        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        sl.leftMargin = dp(4);
+        sl.rightMargin = dp(4);
+        syncRow.addView(earlier, sl);
+        syncRow.addView(later, new LinearLayout.LayoutParams(0, dp(44), 1f));
+        earlier.setOnClickListener(v -> nudge(-1000));
+        later.setOnClickListener(v -> nudge(1000));
         root.addView(syncRow);
-
-        earlier.setOnClickListener(v -> {
-            if (svc != null) {
-                svc.nudge(-1000);
-                tvOffset.setText(offsetText(svc.getOffsetMs()));
-            } else {
-                toast("استنى ثانية وجرب تاني");
-            }
-        });
-        later.setOnClickListener(v -> {
-            if (svc != null) {
-                svc.nudge(1000);
-                tvOffset.setText(offsetText(svc.getOffsetMs()));
-            } else {
-                toast("استنى ثانية وجرب تاني");
-            }
-        });
-
-        tvOffset = text("التظبيط: ٠ ثانية", 13, false, "#9A9A9A");
-        tvOffset.setPadding(0, dp(8), 0, dp(16));
+        tvOffset = view("التظبيط التلقائي شغّال · ٠ ثانية", 12, Fonts.regular(this), FAINT);
+        tvOffset.setPadding(0, dp(10), 0, dp(0));
         root.addView(tvOffset);
 
-        LinearLayout ctl = new LinearLayout(this);
-        ctl.setOrientation(LinearLayout.HORIZONTAL);
-        Button pause = button("وقف مؤقت");
-        Button resume = button("كمّل");
-        Button stop = button("اقفل");
-        LinearLayout.LayoutParams third = new LinearLayout.LayoutParams(0, dp(48), 1f);
-        third.rightMargin = dp(5);
-        ctl.addView(pause, third);
-        LinearLayout.LayoutParams third2 = new LinearLayout.LayoutParams(0, dp(48), 1f);
-        third2.leftMargin = dp(5);
-        third2.rightMargin = dp(5);
-        ctl.addView(resume, third2);
-        LinearLayout.LayoutParams third3 = new LinearLayout.LayoutParams(0, dp(48), 1f);
-        third3.leftMargin = dp(5);
-        ctl.addView(stop, third3);
-        root.addView(ctl);
+        // primary action
+        TextView play = primary("شغّل على التليفزيون");
+        play.setOnClickListener(v -> play());
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(54));
+        playLp.topMargin = dp(28);
+        root.addView(play, playLp);
 
+        LinearLayout transport = new LinearLayout(this);
+        transport.setOrientation(LinearLayout.HORIZONTAL);
+        transport.setPadding(0, dp(10), 0, 0);
+        TextView pause = ghost("وقف مؤقت");
+        TextView resume = ghost("كمّل");
+        TextView stop = ghost("اقفل");
+        LinearLayout.LayoutParams t1 = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        t1.leftMargin = dp(4);
+        t1.rightMargin = dp(4);
+        transport.addView(pause, t1);
+        LinearLayout.LayoutParams t2 = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        t2.leftMargin = dp(4);
+        t2.rightMargin = dp(4);
+        transport.addView(resume, t2);
+        transport.addView(stop, new LinearLayout.LayoutParams(0, dp(44), 1f));
         pause.setOnClickListener(v -> {
             if (svc != null) svc.pauseCast();
         });
@@ -231,52 +238,84 @@ public class MainActivity extends Activity implements CastService.Listener {
         stop.setOnClickListener(v -> {
             if (svc != null) svc.stopEverything();
         });
+        root.addView(transport);
 
-        tvStatus = text("", 15, true, "#5BD08A");
-        tvStatus.setPadding(0, dp(20), 0, dp(8));
+        tvStatus = view("", 13, Fonts.regular(this), ACCENT);
+        tvStatus.setPadding(0, dp(26), 0, dp(6));
         root.addView(tvStatus);
 
-        tvLog = text("", 11, false, "#6E6E6E");
-        tvLog.setTypeface(Typeface.MONOSPACE);
+        tvLog = view("", 11, Fonts.light(this), FAINT);
         root.addView(tvLog);
 
         setContentView(scroll);
     }
 
-    private TextView text(String s, float size, boolean bold, String color) {
+    private TextView view(String s, float size, Typeface face, int color) {
         TextView t = new TextView(this);
         t.setText(s);
         t.setTextSize(size);
-        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setTextColor(Color.parseColor(color));
+        t.setTypeface(face);
+        t.setTextColor(color);
         return t;
     }
 
-    private Button button(String s) {
-        Button b = new Button(this);
-        b.setText(s);
-        b.setAllCaps(false);
-        b.setTextSize(15);
-        b.setTextColor(Color.WHITE);
-        b.setBackgroundColor(Color.parseColor("#1F7A4D"));
-        b.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
-        return b;
+    private TextView sectionLabel(String s) {
+        TextView t = view(s, 12, Fonts.light(this), FAINT);
+        t.setPadding(0, dp(26), 0, dp(10));
+        return t;
     }
 
-    private RadioButton radio(String s, boolean checked) {
-        RadioButton r = new RadioButton(this);
-        r.setText(s);
-        r.setTextSize(15);
-        r.setTextColor(Color.WHITE);
-        r.setChecked(checked);
-        r.setId(View.generateViewId());
-        r.setPadding(0, dp(6), 0, dp(6));
-        return r;
+    private LinearLayout card() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setBackground(drawable(CARD, STROKE, 18));
+        l.setPadding(dp(18), dp(18), dp(18), dp(18));
+        return l;
+    }
+
+    private TextView primary(String s) {
+        TextView t = view(s, 16, Fonts.demi(this), 0xFF08120C);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(drawable(ACCENT, 0, 16));
+        t.setOnClickListener(v -> {
+        });
+        return t;
+    }
+
+    private TextView ghost(String s) {
+        TextView t = view(s, 13, Fonts.regular(this), TEXT);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(drawable(0x00000000, STROKE, 14));
+        return t;
+    }
+
+    private TextView segment(String s) {
+        TextView t = view(s, 14, Fonts.regular(this), MUTED);
+        t.setGravity(Gravity.CENTER);
+        return t;
+    }
+
+    private GradientDrawable drawable(int fill, int stroke, int radius) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fill);
+        d.setCornerRadius(dp(radius));
+        if (stroke != 0) d.setStroke(dp(1), stroke);
+        return d;
     }
 
     private int dp(int v) {
-        return (int) (v * getResources().getDisplayMetrics().density);
+        return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
+    }
+
+    private void setPhoneAudio(boolean phone, boolean notifyService) {
+        phoneAudio = phone;
+        tvAudioTv.setBackground(phone ? drawable(0x00000000, 0, 14) : drawable(0xFF1F2329, 0, 14));
+        tvAudioTv.setTextColor(phone ? MUTED : TEXT);
+        tvAudioPhone.setBackground(phone ? drawable(0xFF1F2329, 0, 14) : drawable(0x00000000, 0, 14));
+        tvAudioPhone.setTextColor(phone ? TEXT : MUTED);
+        if (notifyService && svc != null) {
+            svc.setAudioMode(phone ? "phone" : "tv");
+        }
     }
 
     // ---- actions ----
@@ -304,7 +343,8 @@ public class MainActivity extends Activity implements CastService.Listener {
             }
             videoUri = u;
             videoName = nameOf(u);
-            tvFile.setText("الفيديو: " + videoName);
+            tvFile.setText(videoName);
+            tvFile.setTextColor(MUTED);
             if (found.isEmpty()) discover();
         }
     }
@@ -330,9 +370,12 @@ public class MainActivity extends Activity implements CastService.Listener {
     }
 
     private void discover() {
-        status("بيدوّر على التليفزيون…", null);
+        status("بدوّر على التليفزيون…", null);
         found.clear();
         adapter.notifyDataSetChanged();
+        lvDevices.setVisibility(View.GONE);
+        tvDevicesHint.setVisibility(View.VISIBLE);
+        tvDevicesHint.setText("بدوّر…");
         new Thread(() -> {
             final List<Renderer> devices = Ssdp.discover(MainActivity.this, 5000);
             ui.post(() -> {
@@ -340,10 +383,15 @@ public class MainActivity extends Activity implements CastService.Listener {
                 found.addAll(devices);
                 adapter.notifyDataSetChanged();
                 if (found.isEmpty()) {
-                    status("مفيش تليفزيون اتلاقى. اتأكد إن الموبايل والتليفزيون على نفس الواي فاي، وجرب تاني.", null);
+                    tvDevicesHint.setVisibility(View.VISIBLE);
+                    tvDevicesHint.setText("مفيش تليفزيون اتلاقى. اتأكد إن الموبايل والتليفزيون على نفس الواي فاي.");
+                    tvTv.setText("لسه بدوّر");
+                    status("", null);
                 } else {
-                    status("اتلاقى " + found.size() + " جهاز، اختار التليفزيون.", null);
+                    tvDevicesHint.setVisibility(View.GONE);
+                    lvDevices.setVisibility(View.VISIBLE);
                     select(found.get(0));
+                    status("", null);
                 }
             });
         }, "wasla-discover").start();
@@ -351,7 +399,7 @@ public class MainActivity extends Activity implements CastService.Listener {
 
     private void select(Renderer r) {
         selected = r;
-        tvTv.setText("التليفزيون: " + r.friendlyName);
+        tvTv.setText(r.friendlyName);
     }
 
     private void play() {
@@ -360,7 +408,7 @@ public class MainActivity extends Activity implements CastService.Listener {
             return;
         }
         if (selected == null) {
-            toast("دوّر على التليفزيون واختاره الأول");
+            toast("دوّر على التليفزيون الأول");
             return;
         }
         Intent i = new Intent(this, CastService.class);
@@ -372,13 +420,22 @@ public class MainActivity extends Activity implements CastService.Listener {
         i.putExtra("avType", selected.avType);
         i.putExtra("rc", selected.rcControl);
         i.putExtra("rcType", selected.rcType);
-        i.putExtra("mode", rbPhone.isChecked() ? "phone" : "tv");
+        i.putExtra("mode", phoneAudio ? "phone" : "tv");
         if (Build.VERSION.SDK_INT >= 26) {
             startForegroundService(i);
         } else {
             startService(i);
         }
         status("ببعت الفيديو على " + selected.friendlyName + "…", null);
+    }
+
+    private void nudge(long deltaMs) {
+        if (svc == null) {
+            toast("استنى ثانية وجرب تاني");
+            return;
+        }
+        svc.nudge(deltaMs);
+        tvOffset.setText(offsetText(svc.getOffsetMs()));
     }
 
     private void askNotifications() {
@@ -397,7 +454,7 @@ public class MainActivity extends Activity implements CastService.Listener {
             logBuf.append(logLine).append('\n');
             String[] lines = logBuf.toString().split("\n");
             StringBuilder tail = new StringBuilder();
-            int from = Math.max(0, lines.length - 6);
+            int from = Math.max(0, lines.length - 4);
             for (int i = from; i < lines.length; i++) {
                 tail.append(lines[i]).append('\n');
             }
@@ -415,7 +472,7 @@ public class MainActivity extends Activity implements CastService.Listener {
 
     private String offsetText(long ms) {
         long s = ms / 1000;
-        if (s == 0) return "التظبيط: ٠ ثانية";
-        return "التظبيط: " + (s > 0 ? "+" : "−") + Math.abs(s) + " ثانية";
+        if (s == 0) return "التظبيط التلقائي شغّال · ٠ ثانية";
+        return "التظبيط التلقائي شغّال · " + (s > 0 ? "+" : "−") + Math.abs(s) + " ثانية";
     }
 }
