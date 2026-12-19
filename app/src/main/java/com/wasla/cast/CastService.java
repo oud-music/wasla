@@ -555,6 +555,7 @@ public class CastService extends Service {
                 if (appMode) {
                     startAppPlayback(url);
                 } else {
+                    server.setRequestLog((summary, bytes) -> log("التليفزيون طلب الملف: " + summary));
                     try {
                         Soap.stop(tv);
                     } catch (Exception ignored) {
@@ -562,7 +563,15 @@ public class CastService extends Service {
                     Thread.sleep(250);
                     Soap.setUri(tv, url);
                     Thread.sleep(350);
-                    Soap.play(tv);
+                    try {
+                        Soap.play(tv);
+                    } catch (Exception playError) {
+                        log("Play رفض الأمر: " + shortMsg(playError) + " — بجرب بميتاداتا DLNA");
+                        Soap.setUriWithMeta(tv, url, server.getMime(), videoName);
+                        Thread.sleep(400);
+                        Soap.play(tv);
+                    }
+                    watchFetch();
                     casting = true;
                     paused = false;
                     postPlaying(true);
@@ -580,6 +589,22 @@ public class CastService extends Service {
                 log("تفاصيل: " + e);
             }
         });
+    }
+
+    /** Nine seconds after Play: did the TV ever pull the file from this phone? */
+    private void watchFetch() {
+        Thread t = new Thread(() -> {
+            try {
+                Thread.sleep(9000);
+            } catch (InterruptedException ignored) {
+                return;
+            }
+            if (casting && !appMode && server != null && server.getServedBytes() == 0) {
+                log("التليفزيون مجابش الملف من الموبايل خالص — يا IP غلط، يا عزل بين الأجهزة على الراوتر، يا السيرفر مش واصل.");
+            }
+        }, "wasla-fetch-watch");
+        t.setDaemon(true);
+        t.start();
     }
 
     private void startPhoneAudio() {

@@ -58,6 +58,22 @@ public class Soap {
                         + "<CurrentURIMetaData></CurrentURIMetaData>");
     }
 
+    /** Same as setUri but with DIDL-Lite metadata; some renderers only start with it. */
+    public static void setUriWithMeta(Renderer r, String uri, String mime, String title) throws IOException {
+        String didl = "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" "
+                + "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "
+                + "xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">"
+                + "<item id=\"0\" parentID=\"-1\" restricted=\"1\">"
+                + "<dc:title>" + esc(title) + "</dc:title>"
+                + "<upnp:class>object.item.videoItem</upnp:class>"
+                + "<res protocolInfo=\"http-get:*:" + mime + ":*\">" + esc(uri) + "</res>"
+                + "</item></DIDL-Lite>";
+        call(r.avControl, r.avType, "SetAVTransportURI",
+                "<InstanceID>0</InstanceID>"
+                        + "<CurrentURI>" + esc(uri) + "</CurrentURI>"
+                        + "<CurrentURIMetaData>" + esc(didl) + "</CurrentURIMetaData>");
+    }
+
     public static void play(Renderer r) throws IOException {
         call(r.avControl, r.avType, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>");
     }

@@ -38,8 +38,26 @@ public class HttpFileServer {
     private ServerSocket server;
     private Thread acceptThread;
     private volatile boolean running = false;
+    private volatile RequestLog requestLog;
+    private final java.util.concurrent.atomic.AtomicLong served = new java.util.concurrent.atomic.AtomicLong();
     private int port = -1;
     private final AtomicInteger active = new AtomicInteger(0);
+
+    public interface RequestLog {
+        void onRequest(String summary, long bytes);
+    }
+
+    public void setRequestLog(RequestLog l) {
+        requestLog = l;
+    }
+
+    public long getServedBytes() {
+        return served.get();
+    }
+
+    public String getMime() {
+        return mime;
+    }
 
     public HttpFileServer(Context ctx, Uri uri) throws IOException {
         this.ctx = ctx.getApplicationContext();
@@ -201,6 +219,10 @@ public class HttpFileServer {
             h.append("Connection: close\r\n\r\n");
             out.write(h.toString().getBytes("UTF-8"));
 
+            RequestLog rl = requestLog;
+            if (rl != null) {
+                rl.onRequest(method + (partial ? " range " + start + "-" + end : " full") + " " + len, 0);
+            }
             if (!method.toUpperCase(Locale.US).startsWith("HEAD")) {
                 ParcelFileDescriptor pfd = cr.openFileDescriptor(uri, "r");
                 if (pfd == null) throw new IOException("can't open video");
@@ -223,6 +245,7 @@ public class HttpFileServer {
                         out.write(buf, 0, r);
                         remaining -= r;
                     }
+                    served.addAndGet(len - remaining);
                 } finally {
                     try {
                         fis.close();
