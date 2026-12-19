@@ -1,0 +1,537 @@
+package com.wasla.cast;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Intent;
+import android.media.AudioAttributes;
+import android.media.MediaPlayer;
+import android.net.Uri;
+import android.net.wifi.WifiManager;
+import android.os.Binder;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.util.Log;
+
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Runs the cast: serves the file over HTTP, drives the TV over UPnP, and either
+ * lets the TV play the sound or mutes it and plays the audio here, kept in step
+ * with the TV by polling the TV's own clock.
+ */
+public class CastService extends Service {
+
+    public interface Listener {
+        void onUpdate(String status, String logLine);
+    }
+
+    public class LocalBinder extends Binder {
+        public CastService get() {
+            return CastService.INSTANCE;
+        }
+    }
+
+    static final String ACTION_START = "com.wasla.cast.action.START";
+    private static final String TAG = "Wasla";
+    private static final int NOTIF_ID = 11;
+    private static final String CHANNEL = "wasla-cast";
+    static CastService INSTANCE;
+
+    private final IBinder binder = new LocalBinder();
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService net = Executors.newSingleThreadExecutor();
+
+    private Listener listener;
+    private HttpFileServer server;
+    private MediaPlayer local;
+    private Renderer tv;
+    private Uri videoUri;
+    private String videoName;
+
+    private volatile String mode = "tv";
+    private volatile long offsetMs = 0;
+    private volatile boolean casting = false;
+    private volatile boolean syncing = false;
+    private volatile boolean tvMuted = false;
+    private volatile int savedVolume = -1;
+
+    private PowerManager.WakeLock wake;
+    private WifiManager.WifiLock wifi;
+
+    // ---- lifecycle ----
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        INSTANCE = this;
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm != null && Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel ch = new NotificationChannel(CHANNEL, "بث الفيديو", NotificationManager.IMPORTANCE_LOW);
+            ch.setShowBadge(false);
+            nm.createNotificationChannel(ch);
+        }
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return binder;
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_START.equals(intent.getAction())) {
+            startForeground(NOTIF_ID, buildNotification());
+            String uriStr = intent.getStringExtra("uri");
+            if (uriStr != null) {
+                videoUri = Uri.parse(uriStr);
+                videoName = intent.getStringExtra("name");
+                if (videoName == null || videoName.isEmpty()) {
+                    videoName = videoUri.getLastPathSegment();
+                }
+            }
+            Renderer r = new Renderer();
+            r.friendlyName = intent.getStringExtra("tvName");
+            if (r.friendlyName == null) r.friendlyName = "التليفزيون";
+            r.avControl = intent.getStringExtra("av");
+            String avType = intent.getStringExtra("avType");
+            if (avType != null) r.avType = avType;
+            r.rcControl = intent.getStringExtra("rc");
+            String rcType = intent.getStringExtra("rcType");
+            if (rcType != null) r.rcType = rcType;
+            tv = r;
+            String m = intent.getStringExtra("mode");
+            mode = m == null ? "tv" : m;
+            if (videoUri != null && r.avControl != null) {
+                startCasting();
+            } else {
+                status("ناقص فيديو أو تليفزيون");
+            }
+        }
+        return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        stopEverything();
+        net.shutdownNow();
+        INSTANCE = null;
+        super.onDestroy();
+    }
+
+    // ---- public API for the screen ----
+
+    public void setListener(Listener l) {
+        listener = l;
+    }
+
+    public Uri getVideoUri() {
+        return videoUri;
+    }
+
+    public String getVideoName() {
+        return videoName;
+    }
+
+    public String getAudioMode() {
+        return mode;
+    }
+
+    public long getOffsetMs() {
+        return offsetMs;
+    }
+
+    public boolean isCasting() {
+        return casting;
+    }
+
+    public void pauseCast() {
+        net.execute(() -> {
+            try {
+                Soap.pause(tv);
+            } catch (Exception e) {
+                log("مش عارف أوقف التليفزيون: " + shortMsg(e));
+            }
+            MediaPlayer mp = local;
+            if (mp != null) {
+                try {
+                    if (mp.isPlaying()) mp.pause();
+                } catch (Exception ignored) {
+                }
+            }
+            status("واقف مؤقت");
+        });
+    }
+
+    public void resumeCast() {
+        net.execute(() -> {
+            try {
+                Soap.play(tv);
+            } catch (Exception e) {
+                log("مش عارف أكمل على التليفزيون: " + shortMsg(e));
+            }
+            if ("phone".equals(mode)) {
+                try {
+                    long p = Soap.position(tv);
+                    if (p < 0) p = 0;
+                    startLocal(p + offsetMs);
+                } catch (Exception e) {
+                    log("مش عارف أشغل الصوت: " + shortMsg(e));
+                }
+            }
+            status("كمّل");
+        });
+    }
+
+    public void setAudioMode(final String m) {
+        mode = m;
+        net.execute(() -> {
+            try {
+                if (!casting) {
+                    status("وضع الصوت: " + (m.equals("phone") ? "الموبايل" : "التليفزيون"));
+                    return;
+                }
+                if ("phone".equals(m)) {
+                    long p = Soap.position(tv);
+                    if (p < 0) p = 0;
+                    muteTv();
+                    startLocal(p + offsetMs);
+                    status("الصوت من الموبايل (الهيدفون)");
+                } else {
+                    stopLocal();
+                    restoreTvSound();
+                    status("الصوت من التليفزيون");
+                }
+            } catch (Exception e) {
+                log("تغيير مصدر الصوت: " + shortMsg(e));
+            }
+        });
+    }
+
+    /** Move the phone audio later (positive) or earlier (negative) by this many milliseconds. */
+    public void nudge(final long deltaMs) {
+        offsetMs = Math.max(-30000, Math.min(30000, offsetMs + deltaMs));
+        status(offsetText(), "التظبيط اليدوي: " + (offsetMs / 1000.0) + " ث");
+        net.execute(() -> {
+            if (!casting || !"phone".equals(mode)) return;
+            try {
+                long p = Soap.position(tv);
+                if (p < 0) p = 0;
+                MediaPlayer mp = local;
+                if (mp != null) mp.seekTo((int) Math.max(0, p + offsetMs));
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    public void stopEverything() {
+        syncing = false;
+        casting = false;
+        final Renderer r = tv;
+        final int vol = savedVolume;
+        net.execute(() -> {
+            if (r != null) {
+                try {
+                    Soap.stop(r);
+                } catch (Exception ignored) {
+                }
+                try {
+                    if (tvMuted) {
+                        Soap.setMute(r, false);
+                        if (vol >= 0) Soap.setVolume(r, vol);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            stopLocal();
+        });
+        if (server != null) {
+            server.stop();
+            server = null;
+        }
+        tvMuted = false;
+        releaseLocks();
+        stopForeground(true);
+        stopSelf();
+        status("وقف");
+    }
+
+    // ---- the cast itself ----
+
+    private void startCasting() {
+        net.execute(() -> {
+            try {
+                ensureLocks();
+                if (server == null) {
+                    server = new HttpFileServer(CastService.this, videoUri);
+                }
+                int port = server.start();
+                String ip = Net.ipAddress(CastService.this);
+                if (ip == null) {
+                    status("الموبايل مش متوصل بواي فاي", "مفيش IP للواي فاي");
+                    return;
+                }
+                String url = "http://" + ip + ":" + port + "/" + Net.encodePath(videoName);
+                log("الفيديو على: " + url + " (" + (server.getLength() / (1024 * 1024)) + " ميجا)");
+                status("بجهّز الفيديو على " + tv.friendlyName + "…");
+                try {
+                    Soap.stop(tv);
+                } catch (Exception ignored) {
+                }
+                Thread.sleep(250);
+                Soap.setUri(tv, url);
+                Thread.sleep(350);
+                Soap.play(tv);
+                casting = true;
+                startSyncLoop();
+                if ("phone".equals(mode)) {
+                    startPhoneAudio();
+                } else {
+                    restoreTvSound();
+                }
+                status("شغّال على " + tv.friendlyName);
+            } catch (Exception e) {
+                Log.w(TAG, "cast " + e);
+                status("التليفزيون رفض التشغيل: " + shortMsg(e));
+                log("تفاصيل: " + e);
+            }
+        });
+    }
+
+    private void startPhoneAudio() {
+        long pos = waitForTvStart();
+        muteTv();
+        try {
+            startLocal(pos + offsetMs);
+            log("الصوت من الموبايل، بدأ من " + (pos + offsetMs) + " مللي ثانية");
+        } catch (Exception e) {
+            log("مش عارف أشغل الصوت على الموبايل: " + shortMsg(e));
+        }
+    }
+
+    /** Wait until the TV's own clock moves, so the phone audio starts near the picture. */
+    private long waitForTvStart() {
+        long best = -1;
+        for (int i = 0; i < 25; i++) {
+            long p = Soap.position(tv);
+            if (p > 0) {
+                best = p;
+                break;
+            }
+            try {
+                Thread.sleep(400);
+            } catch (InterruptedException e) {
+                break;
+            }
+        }
+        if (best < 0) {
+            String st = Soap.transportState(tv);
+            log("التليفزيون لسه مجابش وقته (" + st + ")، هبدأ الصوت من الأول");
+            best = 0;
+        }
+        return best;
+    }
+
+    private void muteTv() {
+        try {
+            if (savedVolume < 0) {
+                int v = Soap.getVolume(tv);
+                if (v >= 0) savedVolume = v;
+            }
+            Soap.setMute(tv, true);
+            Soap.setVolume(tv, 0);
+            tvMuted = true;
+            log("كتمت صوت التليفزيون" + (savedVolume >= 0 ? " (كان " + savedVolume + ")" : ""));
+        } catch (Exception e) {
+            log("مش عارف أكتم التليفزيون: " + shortMsg(e));
+        }
+    }
+
+    private void restoreTvSound() {
+        if (!tvMuted) return;
+        try {
+            Soap.setMute(tv, false);
+            if (savedVolume >= 0) Soap.setVolume(tv, savedVolume);
+            tvMuted = false;
+            log("رجّعت صوت التليفزيون");
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void startLocal(long atMs) throws Exception {
+        stopLocal();
+        MediaPlayer mp = new MediaPlayer();
+        mp.setAudioAttributes(new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                .build());
+        mp.setDataSource(this, videoUri);
+        mp.prepare();
+        if (atMs > 0) {
+            mp.seekTo((int) Math.min(Integer.MAX_VALUE, atMs));
+        }
+        mp.setVolume(1f, 1f);
+        mp.start();
+        local = mp;
+    }
+
+    private void stopLocal() {
+        MediaPlayer mp = local;
+        local = null;
+        if (mp != null) {
+            try {
+                mp.stop();
+            } catch (Exception ignored) {
+            }
+            try {
+                mp.release();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    // ---- keeping the phone audio in step with the TV ----
+
+    private void startSyncLoop() {
+        if (syncing) return;
+        syncing = true;
+        Thread t = new Thread(() -> {
+            while (syncing) {
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException e) {
+                    break;
+                }
+                if (!syncing) break;
+                try {
+                    syncOnce();
+                } catch (Exception e) {
+                    Log.w(TAG, "sync " + e);
+                }
+            }
+        }, "wasla-sync");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void syncOnce() throws Exception {
+        if (!casting || !"phone".equals(mode)) return;
+        MediaPlayer mp = local;
+        if (mp == null) return;
+        String state = Soap.transportState(tv);
+        if (state.contains("PAUSED")) {
+            try {
+                if (mp.isPlaying()) mp.pause();
+            } catch (Exception ignored) {
+            }
+            return;
+        }
+        if (state.contains("STOPPED") || state.contains("NO_MEDIA")) return;
+        long tvPos = Soap.position(tv);
+        if (tvPos < 0) return;
+        long target = Math.max(0, tvPos + offsetMs);
+        long localPos;
+        try {
+            localPos = mp.getCurrentPosition();
+        } catch (Exception e) {
+            return;
+        }
+        long diff = localPos - target;
+        if (Math.abs(diff) > 400) {
+            mp.seekTo((int) Math.min(Integer.MAX_VALUE, target));
+            log("تظبيط تلقائي: كان في فرق " + diff + " مللي ثانية");
+        }
+        try {
+            if (!mp.isPlaying() && state.contains("PLAYING")) mp.start();
+        } catch (Exception ignored) {
+        }
+    }
+
+    // ---- plumbing ----
+
+    private void ensureLocks() {
+        try {
+            if (wake == null) {
+                PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                if (pm != null) {
+                    wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "wasla:cast");
+                    wake.setReferenceCounted(false);
+                }
+            }
+            if (wake != null && !wake.isHeld()) wake.acquire();
+            if (wifi == null) {
+                WifiManager wm = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+                if (wm != null) {
+                    wifi = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "wasla:wifi");
+                    wifi.setReferenceCounted(false);
+                }
+            }
+            if (wifi != null && !wifi.isHeld()) wifi.acquire();
+        } catch (Exception e) {
+            Log.w(TAG, "locks " + e);
+        }
+    }
+
+    private void releaseLocks() {
+        try {
+            if (wake != null && wake.isHeld()) wake.release();
+        } catch (Exception ignored) {
+        }
+        try {
+            if (wifi != null && wifi.isHeld()) wifi.release();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private Notification buildNotification() {
+        Intent open = new Intent(this, MainActivity.class);
+        open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
+        PendingIntent pi = PendingIntent.getActivity(this, 0, open, flags);
+        Notification.Builder b;
+        if (Build.VERSION.SDK_INT >= 26) {
+            b = new Notification.Builder(this, CHANNEL);
+        } else {
+            b = new Notification.Builder(this);
+        }
+        b.setContentTitle("وصلة")
+                .setContentText("شغّال على التليفزيون")
+                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setContentIntent(pi)
+                .setOngoing(true);
+        return b.build();
+    }
+
+    private void status(String s) {
+        status(s, null);
+    }
+
+    private void status(final String s, final String logLine) {
+        main.post(() -> {
+            if (listener != null) listener.onUpdate(s, logLine);
+        });
+    }
+
+    private void log(String line) {
+        status(null, line);
+    }
+
+    private String offsetText() {
+        long s = offsetMs / 1000;
+        if (s == 0) return "التظبيط: ٠ ثانية";
+        return "التظبيط: " + (s > 0 ? "+" : "−") + Math.abs(s) + " ثانية";
+    }
+
+    private static String shortMsg(Exception e) {
+        String m = e.getMessage();
+        if (m == null) return e.getClass().getSimpleName();
+        return m.length() > 90 ? m.substring(0, 90) : m;
+    }
+}

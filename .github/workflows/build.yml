@@ -1,0 +1,48 @@
+name: build apk
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build debug APK
+        run: |
+          set -o pipefail
+          gradle :app:assembleDebug --no-daemon --stacktrace --console=plain 2>&1 | tee /tmp/build.log
+
+      - name: Publish APK to builds branch
+        if: always()
+        run: |
+          set -e
+          VERSION=$(grep -m1 versionName app/build.gradle | sed -E 's/.*"([^"]+)".*/\1/')
+          mkdir -p /tmp/out
+          echo "$VERSION" > /tmp/out/version.txt
+          cp /tmp/build.log /tmp/out/build-log.txt || true
+          APK=$(find "$GITHUB_WORKSPACE/app/build/outputs/apk" -name '*.apk' 2>/dev/null | head -1 || true)
+          if [ -n "$APK" ]; then cp "$APK" "/tmp/out/wasla-$VERSION-debug.apk"; fi
+          cd /tmp/out
+          git init -q -b builds
+          git -c user.email=ci@wasla.invalid -c user.name=wasla-ci add -A
+          git -c user.email=ci@wasla.invalid -c user.name=wasla-ci commit -q -m "apk ${GITHUB_SHA}" || true
+          git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" builds
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
