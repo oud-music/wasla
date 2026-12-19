@@ -23,6 +23,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ScrollView;
@@ -36,6 +37,7 @@ public class MainActivity extends Activity implements CastService.Listener {
 
     private static final int REQ_PICK = 41;
     private static final int REQ_NOTIF = 42;
+    private static final int REQ_BROWSER = 43;
 
     private static final int BG = 0xFF0B0C0E;
     private static final int CARD = 0xFF14161A;
@@ -127,7 +129,7 @@ public class MainActivity extends Activity implements CastService.Listener {
         // 1 - the file
         root.addView(sectionLabel("الفيديو"));
         LinearLayout fileCard = card();
-        fileCard.setOnClickListener(v -> pickVideo());
+        fileCard.setOnClickListener(v -> openBrowser());
         TextView fileLabel = view("اختار فيديو من الموبايل", 15, Fonts.demi(this), TEXT);
         fileCard.addView(fileLabel);
         tvFile = view("مفيش فيديو مختار", 13, Fonts.regular(this), FAINT);
@@ -214,30 +216,56 @@ public class MainActivity extends Activity implements CastService.Listener {
         playLp.topMargin = dp(28);
         root.addView(play, playLp);
 
+        LinearLayout seekRow = new LinearLayout(this);
+        seekRow.setOrientation(LinearLayout.HORIZONTAL);
+        seekRow.setGravity(Gravity.CENTER);
+        seekRow.setPadding(0, dp(10), 0, dp(2));
+
+        LinearLayout backCol = new LinearLayout(this);
+        backCol.setOrientation(LinearLayout.VERTICAL);
+        backCol.setGravity(Gravity.CENTER);
+        backCol.addView(circle(R.drawable.ic_rewind, 58, () -> seek(-30000)),
+                new LinearLayout.LayoutParams(dp(58), dp(58)));
+        TextView backCap = view("٣٠ ثانية", 11, Fonts.light(this), MUTED);
+        backCap.setGravity(Gravity.CENTER);
+        backCap.setPadding(0, dp(9), 0, 0);
+        backCol.addView(backCap);
+
+        LinearLayout fwdCol = new LinearLayout(this);
+        fwdCol.setOrientation(LinearLayout.VERTICAL);
+        fwdCol.setGravity(Gravity.CENTER);
+        fwdCol.addView(circle(R.drawable.ic_forward, 58, () -> seek(3000)),
+                new LinearLayout.LayoutParams(dp(58), dp(58)));
+        TextView fwdCap = view("٣ ثواني", 11, Fonts.light(this), MUTED);
+        fwdCap.setGravity(Gravity.CENTER);
+        fwdCap.setPadding(0, dp(9), 0, 0);
+        fwdCol.addView(fwdCap);
+
+        LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        seekLp.leftMargin = dp(24);
+        seekLp.rightMargin = dp(24);
+        seekRow.addView(backCol, seekLp);
+        LinearLayout.LayoutParams seekLp2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        seekLp2.leftMargin = dp(24);
+        seekLp2.rightMargin = dp(24);
+        seekRow.addView(fwdCol, seekLp2);
+        root.addView(seekRow);
+
         LinearLayout transport = new LinearLayout(this);
         transport.setOrientation(LinearLayout.HORIZONTAL);
-        transport.setPadding(0, dp(10), 0, 0);
-        TextView pause = ghost("وقف مؤقت");
-        TextView resume = ghost("كمّل");
-        TextView stop = ghost("اقفل");
-        LinearLayout.LayoutParams t1 = new LinearLayout.LayoutParams(0, dp(44), 1f);
-        t1.leftMargin = dp(4);
-        t1.rightMargin = dp(4);
-        transport.addView(pause, t1);
-        LinearLayout.LayoutParams t2 = new LinearLayout.LayoutParams(0, dp(44), 1f);
-        t2.leftMargin = dp(4);
-        t2.rightMargin = dp(4);
-        transport.addView(resume, t2);
-        transport.addView(stop, new LinearLayout.LayoutParams(0, dp(44), 1f));
-        pause.setOnClickListener(v -> {
+        transport.setGravity(Gravity.CENTER);
+        transport.setPadding(0, dp(20), 0, 0);
+        transport.addView(circle(R.drawable.ic_pause, 50, () -> {
             if (svc != null) svc.pauseCast();
-        });
-        resume.setOnClickListener(v -> {
+        }), circleLp());
+        transport.addView(circle(R.drawable.ic_play, 50, () -> {
             if (svc != null) svc.resumeCast();
-        });
-        stop.setOnClickListener(v -> {
+        }), circleLp());
+        transport.addView(circle(R.drawable.ic_stop, 50, () -> {
             if (svc != null) svc.stopEverything();
-        });
+        }), circleLp());
         root.addView(transport);
 
         tvStatus = view("", 13, Fonts.regular(this), ACCENT);
@@ -248,6 +276,36 @@ public class MainActivity extends Activity implements CastService.Listener {
         root.addView(tvLog);
 
         setContentView(scroll);
+    }
+
+    private View circle(int iconRes, int sizeDp, Runnable onClick) {
+        ImageView iv = new ImageView(this);
+        iv.setImageResource(iconRes);
+        iv.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        int pad = dp(sizeDp / 4);
+        iv.setPadding(pad, pad, pad, pad);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(CARD);
+        bg.setStroke(dp(1), STROKE);
+        iv.setBackground(bg);
+        iv.setOnClickListener(v -> onClick.run());
+        return iv;
+    }
+
+    private LinearLayout.LayoutParams circleLp() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(50), dp(50));
+        lp.leftMargin = dp(11);
+        lp.rightMargin = dp(11);
+        return lp;
+    }
+
+    private void seek(long deltaMs) {
+        if (svc == null) {
+            toast("استنى ثانية وجرب تاني");
+            return;
+        }
+        svc.seekBy(deltaMs);
     }
 
     private TextView view(String s, float size, Typeface face, int color) {
@@ -320,6 +378,10 @@ public class MainActivity extends Activity implements CastService.Listener {
 
     // ---- actions ----
 
+    private void openBrowser() {
+        startActivityForResult(new Intent(this, BrowserActivity.class), REQ_BROWSER);
+    }
+
     private void pickVideo() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
@@ -335,14 +397,16 @@ public class MainActivity extends Activity implements CastService.Listener {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_PICK && resultCode == RESULT_OK && data != null && data.getData() != null) {
+        if ((requestCode == REQ_PICK || requestCode == REQ_BROWSER)
+                && resultCode == RESULT_OK && data != null && data.getData() != null) {
             Uri u = data.getData();
             try {
                 getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION);
             } catch (Exception ignored) {
             }
             videoUri = u;
-            videoName = nameOf(u);
+            String given = data.getStringExtra("name");
+            videoName = given != null && !given.isEmpty() ? given : nameOf(u);
             tvFile.setText(videoName);
             tvFile.setTextColor(MUTED);
             if (found.isEmpty()) discover();

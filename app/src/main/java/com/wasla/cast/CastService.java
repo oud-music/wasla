@@ -230,6 +230,28 @@ public class CastService extends Service {
         });
     }
 
+    /** Jump the TV (and the phone audio) forward or back by this many milliseconds. */
+    public void seekBy(final long deltaMs) {
+        net.execute(() -> {
+            try {
+                long pos = Soap.position(tv);
+                if (pos < 0) pos = 0;
+                final long target = Math.max(0, pos + deltaMs);
+                Soap.seek(tv, target);
+                if ("phone".equals(mode)) {
+                    MediaPlayer mp = local;
+                    if (mp != null) mp.seekTo((int) Math.min(Integer.MAX_VALUE, target + offsetMs));
+                }
+                String label = deltaMs < 0 ? "رجعت " + Math.abs(deltaMs) / 1000 + " ثانية"
+                        : "قدّمت " + deltaMs / 1000 + " ثانية";
+                status(label + " · " + Soap.time(target),
+                        "seek " + (deltaMs > 0 ? "+" : "") + deltaMs + "ms → " + Soap.time(target));
+            } catch (Exception e) {
+                log("مش عارف أنقل الوقت: " + shortMsg(e));
+            }
+        });
+    }
+
     public void stopEverything() {
         syncing = false;
         casting = false;
