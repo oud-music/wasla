@@ -87,6 +87,16 @@ public class Soap {
         }
     }
 
+    /** {position, duration} in milliseconds from one GetPositionInfo call; -1 when unknown. */
+    public static long[] positionInfo(Renderer r) {
+        try {
+            String resp = call(r.avControl, r.avType, "GetPositionInfo", "<InstanceID>0</InstanceID>");
+            return new long[]{parseTime(tag(resp, "RelTime")), parseTime(tag(resp, "TrackDuration"))};
+        } catch (Exception e) {
+            return new long[]{-1, -1};
+        }
+    }
+
     /** Current transport state, e.g. PLAYING, PAUSED_PLAYBACK, STOPPED, or "" when unknown. */
     public static String transportState(Renderer r) {
         try {

@@ -26,6 +26,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -311,12 +312,20 @@ public class BrowserActivity extends Activity {
         }, "wasla-media").start();
     }
 
+    /**
+     * The folder name he sees: the top folder (Download, Movies, DCIM, ...) so the list
+     * reads like the phone's own storage. Media apps bury their videos under Android/media,
+     * and there the last folder is the useful name (WhatsApp Video, Telegram, ...).
+     */
     private static String folderKeyOf(String relativePath, String bucket) {
         if (relativePath != null && !relativePath.trim().isEmpty()) {
             String p = relativePath.trim();
             while (p.endsWith("/")) p = p.substring(0, p.length() - 1);
-            int slash = p.lastIndexOf('/');
-            return slash >= 0 ? p.substring(slash + 1) : p;
+            String[] parts = p.split("/");
+            if (parts.length == 0) return "الملفات";
+            if (parts.length == 1) return parts[0];
+            if ("android".equalsIgnoreCase(parts[0])) return parts[parts.length - 1];
+            return parts[0];
         }
         return bucket == null || bucket.trim().isEmpty() ? "الملفات" : bucket.trim();
     }
@@ -368,6 +377,23 @@ public class BrowserActivity extends Activity {
         Intent out = new Intent();
         out.setData(r.uri);
         out.putExtra("name", r.label);
+        List<Row> siblings = byFolder.get(r.key);
+        if (siblings != null && siblings.size() > 1) {
+            List<Row> sorted = new ArrayList<>(siblings);
+            Collections.sort(sorted, (a, b) -> a.label.compareToIgnoreCase(b.label));
+            ArrayList<String> uris = new ArrayList<>();
+            ArrayList<String> names = new ArrayList<>();
+            int index = 0;
+            for (int i = 0; i < sorted.size(); i++) {
+                Row row = sorted.get(i);
+                uris.add(row.uri.toString());
+                names.add(row.label);
+                if (row == r) index = i;
+            }
+            out.putStringArrayListExtra("playlist", uris);
+            out.putStringArrayListExtra("names", names);
+            out.putExtra("index", index);
+        }
         setResult(RESULT_OK, out);
         finish();
     }

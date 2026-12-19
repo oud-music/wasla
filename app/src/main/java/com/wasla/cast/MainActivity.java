@@ -7,6 +7,7 @@ import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -26,12 +27,14 @@ import android.widget.ArrayAdapter;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public class MainActivity extends Activity implements CastService.Listener {
 
@@ -57,8 +60,16 @@ public class MainActivity extends Activity implements CastService.Listener {
     private String videoName;
     private Renderer selected;
     private boolean phoneAudio = false;
+    private boolean playing = false;
+
+    private ArrayList<String> playlistUris = new ArrayList<>();
+    private ArrayList<String> playlistNames = new ArrayList<>();
+    private int playlistIndex = 0;
 
     private TextView tvFile, tvTv, tvOffset, tvStatus, tvLog, tvDevicesHint, tvAudioTv, tvAudioPhone;
+    private TextView tvTimeNow, tvTimeEnd;
+    private ImageView btnToggle, btnNext, btnPrev;
+    private ProgressBar progress;
     private ListView lvDevices;
 
     private final ServiceConnection conn = new ServiceConnection() {
@@ -71,10 +82,13 @@ public class MainActivity extends Activity implements CastService.Listener {
                 videoUri = svc.getVideoUri();
                 videoName = svc.getVideoName();
                 tvFile.setText(videoName);
-                tvFile.setTextColor(TEXT);
+                tvFile.setTextColor(MUTED);
             }
             setPhoneAudio("phone".equals(svc.getAudioMode()), false);
             tvOffset.setText(offsetText(svc.getOffsetMs()));
+            playing = !svc.isPaused();
+            refreshToggle();
+            refreshSkip();
         }
 
         @Override
@@ -107,8 +121,6 @@ public class MainActivity extends Activity implements CastService.Listener {
         super.onStop();
     }
 
-    // ---- screen ----
-
     private void buildUi() {
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BG);
@@ -116,28 +128,24 @@ public class MainActivity extends Activity implements CastService.Listener {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(22), dp(36), dp(22), dp(36));
+        root.setPadding(dp(18), dp(34), dp(18), dp(34));
         root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         scroll.addView(root);
 
-        TextView title = view("وصلة", 27, Fonts.bold(this), TEXT);
-        root.addView(title);
+        root.addView(view("وصلة", 27, Fonts.bold(this), TEXT));
         TextView sub = view("الفيديو على التليفزيون، والصوت من التليفزيون ولا من الموبايل", 13, Fonts.light(this), MUTED);
-        sub.setPadding(0, dp(8), 0, dp(30));
+        sub.setPadding(0, dp(8), 0, dp(26));
         root.addView(sub);
 
-        // 1 - the file
         root.addView(sectionLabel("الفيديو"));
         LinearLayout fileCard = card();
         fileCard.setOnClickListener(v -> openBrowser());
-        TextView fileLabel = view("اختار فيديو من الموبايل", 15, Fonts.demi(this), TEXT);
-        fileCard.addView(fileLabel);
+        fileCard.addView(view("اختار فيديو من الموبايل", 15, Fonts.demi(this), TEXT));
         tvFile = view("مفيش فيديو مختار", 13, Fonts.regular(this), FAINT);
         tvFile.setPadding(0, dp(6), 0, 0);
         fileCard.addView(tvFile);
         root.addView(fileCard);
 
-        // 2 - the TV
         root.addView(sectionLabel("التليفزيون"));
         LinearLayout tvCard = card();
         tvTv = view("لسه بدوّر", 15, Fonts.demi(this), TEXT);
@@ -174,7 +182,6 @@ public class MainActivity extends Activity implements CastService.Listener {
         tvCard.addView(find, findLp);
         root.addView(tvCard);
 
-        // 3 - where the sound comes from
         root.addView(sectionLabel("الصوت من"));
         LinearLayout seg = new LinearLayout(this);
         seg.setOrientation(LinearLayout.HORIZONTAL);
@@ -182,15 +189,57 @@ public class MainActivity extends Activity implements CastService.Listener {
         seg.setPadding(dp(5), dp(5), dp(5), dp(5));
         tvAudioTv = segment("التليفزيون");
         tvAudioPhone = segment("الموبايل (هيدفون)");
-        LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
-        seg.addView(tvAudioTv, segLp);
-        LinearLayout.LayoutParams segLp2 = new LinearLayout.LayoutParams(0, dp(48), 1f);
-        seg.addView(tvAudioPhone, segLp2);
+        seg.addView(tvAudioTv, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        seg.addView(tvAudioPhone, new LinearLayout.LayoutParams(0, dp(48), 1f));
         tvAudioTv.setOnClickListener(v -> setPhoneAudio(false, true));
         tvAudioPhone.setOnClickListener(v -> setPhoneAudio(true, true));
         root.addView(seg);
 
-        // 4 - sync
+        root.addView(sectionLabel("التحكم"));
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.setGravity(Gravity.CENTER);
+        View back30 = circle(R.drawable.ic_rewind, 40, () -> seek(-30000));
+        View fwd30 = circle(R.drawable.ic_forward, 40, () -> seek(30000));
+        View volUp = circle(R.drawable.ic_volume_up, 40, () -> volume(10));
+        View volDown = circle(R.drawable.ic_volume_down, 40, () -> volume(-10));
+        btnToggle = (ImageView) circle(R.drawable.ic_pause, 40, () -> {
+            if (svc != null) svc.togglePlay();
+        });
+        btnNext = (ImageView) circle(R.drawable.ic_next, 40, () -> {
+            if (svc != null) svc.next();
+        });
+        btnPrev = (ImageView) circle(R.drawable.ic_prev, 40, () -> {
+            if (svc != null) svc.previous();
+        });
+        buttons.addView(back30, tight());
+        buttons.addView(fwd30, tight());
+        buttons.addView(volUp, tight());
+        buttons.addView(volDown, tight());
+        buttons.addView(btnToggle, tight());
+        buttons.addView(btnNext, tight());
+        buttons.addView(btnPrev, tight());
+        root.addView(buttons);
+
+        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setMax(1000);
+        progress.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        progress.setProgressBackgroundTintList(ColorStateList.valueOf(STROKE));
+        LinearLayout.LayoutParams progLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(4));
+        progLp.topMargin = dp(18);
+        root.addView(progress, progLp);
+
+        LinearLayout times = new LinearLayout(this);
+        times.setOrientation(LinearLayout.HORIZONTAL);
+        times.setPadding(0, dp(8), 0, dp(4));
+        tvTimeNow = view("0:00", 11, Fonts.light(this), MUTED);
+        tvTimeEnd = view("0:00", 11, Fonts.light(this), FAINT);
+        tvTimeEnd.setGravity(Gravity.LEFT);
+        times.addView(tvTimeNow, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        times.addView(tvTimeEnd, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(times);
+
         root.addView(sectionLabel("تظبيط الصوت والصورة"));
         LinearLayout syncRow = new LinearLayout(this);
         syncRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -208,104 +257,30 @@ public class MainActivity extends Activity implements CastService.Listener {
         tvOffset.setPadding(0, dp(10), 0, dp(0));
         root.addView(tvOffset);
 
-        // primary action
         TextView play = primary("شغّل على التليفزيون");
         play.setOnClickListener(v -> play());
         LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(54));
-        playLp.topMargin = dp(28);
+        playLp.topMargin = dp(26);
         root.addView(play, playLp);
 
-        LinearLayout seekRow = new LinearLayout(this);
-        seekRow.setOrientation(LinearLayout.HORIZONTAL);
-        seekRow.setGravity(Gravity.CENTER);
-        seekRow.setPadding(0, dp(10), 0, dp(2));
-
-        LinearLayout backCol = new LinearLayout(this);
-        backCol.setOrientation(LinearLayout.VERTICAL);
-        backCol.setGravity(Gravity.CENTER);
-        backCol.addView(circle(R.drawable.ic_rewind, 58, () -> seek(-30000)),
-                new LinearLayout.LayoutParams(dp(58), dp(58)));
-        TextView backCap = view("٣٠ ثانية", 11, Fonts.light(this), MUTED);
-        backCap.setGravity(Gravity.CENTER);
-        backCap.setPadding(0, dp(9), 0, 0);
-        backCol.addView(backCap);
-
-        LinearLayout fwdCol = new LinearLayout(this);
-        fwdCol.setOrientation(LinearLayout.VERTICAL);
-        fwdCol.setGravity(Gravity.CENTER);
-        fwdCol.addView(circle(R.drawable.ic_forward, 58, () -> seek(3000)),
-                new LinearLayout.LayoutParams(dp(58), dp(58)));
-        TextView fwdCap = view("٣ ثواني", 11, Fonts.light(this), MUTED);
-        fwdCap.setGravity(Gravity.CENTER);
-        fwdCap.setPadding(0, dp(9), 0, 0);
-        fwdCol.addView(fwdCap);
-
-        LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        seekLp.leftMargin = dp(24);
-        seekLp.rightMargin = dp(24);
-        seekRow.addView(backCol, seekLp);
-        LinearLayout.LayoutParams seekLp2 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        seekLp2.leftMargin = dp(24);
-        seekLp2.rightMargin = dp(24);
-        seekRow.addView(fwdCol, seekLp2);
-        root.addView(seekRow);
-
-        LinearLayout transport = new LinearLayout(this);
-        transport.setOrientation(LinearLayout.HORIZONTAL);
-        transport.setGravity(Gravity.CENTER);
-        transport.setPadding(0, dp(20), 0, 0);
-        transport.addView(circle(R.drawable.ic_pause, 50, () -> {
-            if (svc != null) svc.pauseCast();
-        }), circleLp());
-        transport.addView(circle(R.drawable.ic_play, 50, () -> {
-            if (svc != null) svc.resumeCast();
-        }), circleLp());
-        transport.addView(circle(R.drawable.ic_stop, 50, () -> {
+        TextView close = view("اقفل البث", 12, Fonts.regular(this), FAINT);
+        close.setGravity(Gravity.CENTER);
+        close.setPadding(0, dp(14), 0, 0);
+        close.setOnClickListener(v -> {
             if (svc != null) svc.stopEverything();
-        }), circleLp());
-        root.addView(transport);
+        });
+        root.addView(close);
 
         tvStatus = view("", 13, Fonts.regular(this), ACCENT);
-        tvStatus.setPadding(0, dp(26), 0, dp(6));
+        tvStatus.setPadding(0, dp(22), 0, dp(6));
         root.addView(tvStatus);
 
         tvLog = view("", 11, Fonts.light(this), FAINT);
         root.addView(tvLog);
 
         setContentView(scroll);
-    }
-
-    private View circle(int iconRes, int sizeDp, Runnable onClick) {
-        ImageView iv = new ImageView(this);
-        iv.setImageResource(iconRes);
-        iv.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        int pad = dp(sizeDp / 4);
-        iv.setPadding(pad, pad, pad, pad);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.OVAL);
-        bg.setColor(CARD);
-        bg.setStroke(dp(1), STROKE);
-        iv.setBackground(bg);
-        iv.setOnClickListener(v -> onClick.run());
-        return iv;
-    }
-
-    private LinearLayout.LayoutParams circleLp() {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(50), dp(50));
-        lp.leftMargin = dp(11);
-        lp.rightMargin = dp(11);
-        return lp;
-    }
-
-    private void seek(long deltaMs) {
-        if (svc == null) {
-            toast("استنى ثانية وجرب تاني");
-            return;
-        }
-        svc.seekBy(deltaMs);
+        refreshSkip();
     }
 
     private TextView view(String s, float size, Typeface face, int color) {
@@ -319,7 +294,7 @@ public class MainActivity extends Activity implements CastService.Listener {
 
     private TextView sectionLabel(String s) {
         TextView t = view(s, 12, Fonts.light(this), FAINT);
-        t.setPadding(0, dp(26), 0, dp(10));
+        t.setPadding(0, dp(24), 0, dp(10));
         return t;
     }
 
@@ -335,8 +310,6 @@ public class MainActivity extends Activity implements CastService.Listener {
         TextView t = view(s, 16, Fonts.demi(this), 0xFF08120C);
         t.setGravity(Gravity.CENTER);
         t.setBackground(drawable(ACCENT, 0, 16));
-        t.setOnClickListener(v -> {
-        });
         return t;
     }
 
@@ -351,6 +324,28 @@ public class MainActivity extends Activity implements CastService.Listener {
         TextView t = view(s, 14, Fonts.regular(this), MUTED);
         t.setGravity(Gravity.CENTER);
         return t;
+    }
+
+    private View circle(int iconRes, int sizeDp, Runnable onClick) {
+        ImageView iv = new ImageView(this);
+        iv.setImageResource(iconRes);
+        iv.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        int pad = dp(sizeDp / 5);
+        iv.setPadding(pad, pad, pad, pad);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(CARD);
+        bg.setStroke(dp(1), STROKE);
+        iv.setBackground(bg);
+        iv.setOnClickListener(v -> onClick.run());
+        return iv;
+    }
+
+    private LinearLayout.LayoutParams tight() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        lp.leftMargin = dp(2);
+        lp.rightMargin = dp(2);
+        return lp;
     }
 
     private GradientDrawable drawable(int fill, int stroke, int radius) {
@@ -376,7 +371,25 @@ public class MainActivity extends Activity implements CastService.Listener {
         }
     }
 
-    // ---- actions ----
+    private void refreshToggle() {
+        if (btnToggle != null) {
+            btnToggle.setImageResource(playing ? R.drawable.ic_pause : R.drawable.ic_play);
+        }
+    }
+
+    private void refreshSkip() {
+        boolean hasList = playlistUris.size() > 1;
+        boolean canNext = hasList && playlistIndex + 1 < playlistUris.size();
+        boolean canPrev = hasList && playlistIndex > 0;
+        if (btnNext != null) {
+            btnNext.setAlpha(canNext ? 1f : 0.28f);
+            btnNext.setEnabled(canNext);
+        }
+        if (btnPrev != null) {
+            btnPrev.setAlpha(canPrev ? 1f : 0.28f);
+            btnPrev.setEnabled(canPrev);
+        }
+    }
 
     private void openBrowser() {
         startActivityForResult(new Intent(this, BrowserActivity.class), REQ_BROWSER);
@@ -409,6 +422,14 @@ public class MainActivity extends Activity implements CastService.Listener {
             videoName = given != null && !given.isEmpty() ? given : nameOf(u);
             tvFile.setText(videoName);
             tvFile.setTextColor(MUTED);
+
+            ArrayList<String> uris = data.getStringArrayListExtra("playlist");
+            ArrayList<String> names = data.getStringArrayListExtra("names");
+            playlistUris = uris == null ? new ArrayList<>() : uris;
+            playlistNames = names == null ? new ArrayList<>() : names;
+            playlistIndex = Math.max(0, data.getIntExtra("index", 0));
+            refreshSkip();
+
             if (found.isEmpty()) discover();
         }
     }
@@ -485,12 +506,31 @@ public class MainActivity extends Activity implements CastService.Listener {
         i.putExtra("rc", selected.rcControl);
         i.putExtra("rcType", selected.rcType);
         i.putExtra("mode", phoneAudio ? "phone" : "tv");
+        i.putStringArrayListExtra("playlist", playlistUris);
+        i.putStringArrayListExtra("names", playlistNames);
+        i.putExtra("index", playlistIndex);
         if (Build.VERSION.SDK_INT >= 26) {
             startForegroundService(i);
         } else {
             startService(i);
         }
-        status("ببعت الفيديو على " + selected.friendlyName + "…", null);
+        status("ببعت " + videoName + " على " + selected.friendlyName + "…", null);
+    }
+
+    private void seek(long deltaMs) {
+        if (svc == null) {
+            toast("استنى ثانية وجرب تاني");
+            return;
+        }
+        svc.seekBy(deltaMs);
+    }
+
+    private void volume(int delta) {
+        if (svc == null) {
+            toast("استنى ثانية وجرب تاني");
+            return;
+        }
+        svc.volumeBy(delta);
     }
 
     private void nudge(long deltaMs) {
@@ -509,8 +549,6 @@ public class MainActivity extends Activity implements CastService.Listener {
         }
     }
 
-    // ---- status ----
-
     @Override
     public void onUpdate(String statusText, String logLine) {
         if (statusText != null) tvStatus.setText(statusText);
@@ -524,6 +562,31 @@ public class MainActivity extends Activity implements CastService.Listener {
             }
             tvLog.setText(tail.toString());
         }
+    }
+
+    @Override
+    public void onPosition(long positionMs, long durationMs) {
+        if (durationMs > 0 && positionMs >= 0) {
+            progress.setProgress((int) Math.min(1000, positionMs * 1000 / durationMs));
+            tvTimeNow.setText(clock(positionMs));
+            tvTimeEnd.setText(clock(durationMs));
+        }
+    }
+
+    @Override
+    public void onPlaying(boolean isPlaying) {
+        playing = isPlaying;
+        refreshToggle();
+    }
+
+    private String clock(long ms) {
+        if (ms < 0) ms = 0;
+        long total = ms / 1000;
+        long h = total / 3600;
+        long m = (total % 3600) / 60;
+        long s = total % 60;
+        if (h > 0) return String.format(Locale.US, "%d:%02d:%02d", h, m, s);
+        return String.format(Locale.US, "%d:%02d", m, s);
     }
 
     private void status(String s, String ignored) {

@@ -18,6 +18,7 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.util.Log;
 
+import java.util.ArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -30,6 +31,10 @@ public class CastService extends Service {
 
     public interface Listener {
         void onUpdate(String status, String logLine);
+
+        void onPosition(long positionMs, long durationMs);
+
+        void onPlaying(boolean playing);
     }
 
     public class LocalBinder extends Binder {
@@ -55,12 +60,20 @@ public class CastService extends Service {
     private Uri videoUri;
     private String videoName;
 
+    private ArrayList<String> playlist = new ArrayList<>();
+    private ArrayList<String> playlistNames = new ArrayList<>();
+    private volatile int index = 0;
+
     private volatile String mode = "tv";
     private volatile long offsetMs = 0;
     private volatile boolean casting = false;
+    private volatile boolean paused = false;
     private volatile boolean syncing = false;
     private volatile boolean tvMuted = false;
     private volatile int savedVolume = -1;
+    private volatile float phoneVolume = 1f;
+    private volatile String hostIp;
+    private volatile int hostPort = -1;
 
     private PowerManager.WakeLock wake;
     private WifiManager.WifiLock wifi;
@@ -96,6 +109,13 @@ public class CastService extends Service {
                     videoName = videoUri.getLastPathSegment();
                 }
             }
+            playlist = intent.getStringArrayListExtra("playlist");
+            if (playlist == null) playlist = new ArrayList<>();
+            playlistNames = intent.getStringArrayListExtra("names");
+            if (playlistNames == null) playlistNames = new ArrayList<>();
+            index = intent.getIntExtra("index", 0);
+            if (index < 0 || index >= playlist.size()) index = 0;
+
             Renderer r = new Renderer();
             r.friendlyName = intent.getStringExtra("tvName");
             if (r.friendlyName == null) r.friendlyName = "التليفزيون";
@@ -151,6 +171,22 @@ public class CastService extends Service {
         return casting;
     }
 
+    public boolean isPaused() {
+        return paused;
+    }
+
+    public boolean canSkip() {
+        return playlist != null && playlist.size() > 1 && index >= 0 && index < playlist.size();
+    }
+
+    public boolean canNext() {
+        return canSkip() && index + 1 < playlist.size();
+    }
+
+    public boolean canPrevious() {
+        return canSkip() && index > 0;
+    }
+
     public void pauseCast() {
         net.execute(() -> {
             try {
@@ -165,6 +201,8 @@ public class CastService extends Service {
                 } catch (Exception ignored) {
                 }
             }
+            paused = true;
+            postPlaying(false);
             status("واقف مؤقت");
         });
     }
@@ -185,8 +223,18 @@ public class CastService extends Service {
                     log("مش عارف أشغل الصوت: " + shortMsg(e));
                 }
             }
+            paused = false;
+            postPlaying(true);
             status("كمّل");
         });
+    }
+
+    public void togglePlay() {
+        if (paused) {
+            resumeCast();
+        } else {
+            pauseCast();
+        }
     }
 
     public void setAudioMode(final String m) {
@@ -252,6 +300,53 @@ public class CastService extends Service {
         });
     }
 
+    /** Volume of whichever output is playing now: the TV's in TV mode, the phone's in headphone mode. */
+    public void volumeBy(final int delta) {
+        net.execute(() -> {
+            if ("phone".equals(mode)) {
+                phoneVolume = Math.max(0f, Math.min(1f, phoneVolume + delta / 10f));
+                MediaPlayer mp = local;
+                if (mp != null) {
+                    try {
+                        mp.setVolume(phoneVolume, phoneVolume);
+                    } catch (Exception ignored) {
+                    }
+                }
+                status("صوت الموبايل " + Math.round(phoneVolume * 100) + "٪",
+                        "phone volume " + phoneVolume);
+            } else {
+                try {
+                    int current = Soap.getVolume(tv);
+                    if (current < 0) current = 30;
+                    int next = Math.max(0, Math.min(100, current + delta));
+                    Soap.setVolume(tv, next);
+                    status("صوت التليفزيون " + next + "٪", "tv volume " + next);
+                } catch (Exception e) {
+                    log("مش عارف أظبط صوت التليفزيون: " + shortMsg(e));
+                }
+            }
+        });
+    }
+
+    public void next() {
+        if (!canNext()) return;
+        playAt(index + 1);
+    }
+
+    public void previous() {
+        if (!canPrevious()) return;
+        playAt(index - 1);
+    }
+
+    private void playAt(final int target) {
+        if (playlist == null || target < 0 || target >= playlist.size()) return;
+        index = target;
+        videoUri = Uri.parse(playlist.get(target));
+        videoName = target < playlistNames.size() ? playlistNames.get(target) : videoUri.getLastPathSegment();
+        status("بفتح " + videoName + "…");
+        startCasting();
+    }
+
     public void stopEverything() {
         syncing = false;
         casting = false;
@@ -292,16 +387,18 @@ public class CastService extends Service {
                 ensureLocks();
                 if (server == null) {
                     server = new HttpFileServer(CastService.this, videoUri);
+                } else {
+                    server.setFile(videoUri);
                 }
-                int port = server.start();
-                String ip = Net.ipAddress(CastService.this);
-                if (ip == null) {
+                hostPort = server.start();
+                hostIp = Net.ipAddress(CastService.this);
+                if (hostIp == null) {
                     status("الموبايل مش متوصل بواي فاي", "مفيش IP للواي فاي");
                     return;
                 }
-                String url = "http://" + ip + ":" + port + "/" + Net.encodePath(videoName);
+                String url = "http://" + hostIp + ":" + hostPort + "/" + Net.encodePath(videoName);
                 log("الفيديو على: " + url + " (" + (server.getLength() / (1024 * 1024)) + " ميجا)");
-                status("بجهّز الفيديو على " + tv.friendlyName + "…");
+                status("بجهّز " + videoName + " على " + tv.friendlyName + "…");
                 try {
                     Soap.stop(tv);
                 } catch (Exception ignored) {
@@ -311,6 +408,8 @@ public class CastService extends Service {
                 Thread.sleep(350);
                 Soap.play(tv);
                 casting = true;
+                paused = false;
+                postPlaying(true);
                 startSyncLoop();
                 if ("phone".equals(mode)) {
                     startPhoneAudio();
@@ -398,7 +497,7 @@ public class CastService extends Service {
         if (atMs > 0) {
             mp.seekTo((int) Math.min(Integer.MAX_VALUE, atMs));
         }
-        mp.setVolume(1f, 1f);
+        mp.setVolume(phoneVolume, phoneVolume);
         mp.start();
         local = mp;
     }
@@ -443,7 +542,12 @@ public class CastService extends Service {
     }
 
     private void syncOnce() throws Exception {
-        if (!casting || !"phone".equals(mode)) return;
+        if (!casting) return;
+        long[] info = Soap.positionInfo(tv);
+        long tvPos = info[0];
+        long dur = info[1];
+        postPosition(tvPos, dur);
+        if (!"phone".equals(mode)) return;
         MediaPlayer mp = local;
         if (mp == null) return;
         String state = Soap.transportState(tv);
@@ -455,7 +559,6 @@ public class CastService extends Service {
             return;
         }
         if (state.contains("STOPPED") || state.contains("NO_MEDIA")) return;
-        long tvPos = Soap.position(tv);
         if (tvPos < 0) return;
         long target = Math.max(0, tvPos + offsetMs);
         long localPos;
@@ -529,6 +632,18 @@ public class CastService extends Service {
                 .setContentIntent(pi)
                 .setOngoing(true);
         return b.build();
+    }
+
+    private void postPlaying(final boolean playing) {
+        main.post(() -> {
+            if (listener != null) listener.onPlaying(playing);
+        });
+    }
+
+    private void postPosition(final long pos, final long dur) {
+        main.post(() -> {
+            if (listener != null) listener.onPosition(pos, dur);
+        });
     }
 
     private void status(String s) {

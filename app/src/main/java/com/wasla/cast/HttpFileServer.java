@@ -30,9 +30,10 @@ public class HttpFileServer {
     private static final int MAX_CONNECTIONS = 8;
 
     private final ContentResolver cr;
-    private final Uri uri;
-    private final String mime;
-    private final long length;
+    private final Context ctx;
+    private volatile Uri uri;
+    private volatile String mime;
+    private volatile long length;
 
     private ServerSocket server;
     private Thread acceptThread;
@@ -41,23 +42,30 @@ public class HttpFileServer {
     private final AtomicInteger active = new AtomicInteger(0);
 
     public HttpFileServer(Context ctx, Uri uri) throws IOException {
-        this.cr = ctx.getContentResolver();
-        this.uri = uri;
-        String type = cr.getType(uri);
-        if (type == null || !type.startsWith("video/")) {
-            type = guess(uri.getLastPathSegment());
-        }
-        this.mime = type == null ? "video/mp4" : type;
-        this.length = sizeOf();
-        if (length <= 0) {
-            throw new IOException("مش قادر أقرا حجم الفيديو");
-        }
+        this.ctx = ctx.getApplicationContext();
+        this.cr = this.ctx.getContentResolver();
+        setFile(uri);
     }
 
-    private long sizeOf() {
+    /** Point the same server (same port, same URL shape) at another file. */
+    public synchronized void setFile(Uri newUri) throws IOException {
+        String type = cr.getType(newUri);
+        if (type == null || !type.startsWith("video/")) {
+            type = guess(newUri.getLastPathSegment());
+        }
+        long size = sizeOf(newUri);
+        if (size <= 0) {
+            throw new IOException("مش قادر أقرا حجم الفيديو");
+        }
+        this.uri = newUri;
+        this.mime = type == null ? "video/mp4" : type;
+        this.length = size;
+    }
+
+    private long sizeOf(Uri u) {
         ParcelFileDescriptor pfd = null;
         try {
-            pfd = cr.openFileDescriptor(uri, "r");
+            pfd = cr.openFileDescriptor(u, "r");
             if (pfd == null) return -1;
             long s = pfd.getStatSize();
             if (s > 0) return s;
