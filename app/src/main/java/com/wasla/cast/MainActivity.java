@@ -50,15 +50,29 @@ public class MainActivity extends Activity implements CastService.Listener {
     private static final int FAINT = 0xFF6A6F77;
     private static final int ACCENT = 0xFF4CD08A;
 
-    private final List<Renderer> found = new ArrayList<>();
+    /** One selectable screen: a DLNA renderer or a TV running Wasla in receiver mode. */
+    static class Target {
+        String label;
+        String sub;
+        boolean app;
+        Renderer renderer;
+        LanDiscovery.Receiver receiver;
+
+        @Override
+        public String toString() {
+            return label;
+        }
+    }
+
+    private final List<Target> found = new ArrayList<>();
     private final StringBuilder logBuf = new StringBuilder();
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private CastService svc;
-    private ArrayAdapter<Renderer> adapter;
+    private ArrayAdapter<Target> adapter;
     private Uri videoUri;
     private String videoName;
-    private Renderer selected;
+    private Target selected;
     private boolean phoneAudio = false;
     private boolean playing = false;
 
@@ -156,10 +170,12 @@ public class MainActivity extends Activity implements CastService.Listener {
         lvDevices = new ListView(this);
         lvDevices.setDivider(null);
         lvDevices.setBackgroundColor(Color.TRANSPARENT);
-        adapter = new ArrayAdapter<Renderer>(this, android.R.layout.simple_list_item_1, found) {
+        adapter = new ArrayAdapter<Target>(this, android.R.layout.simple_list_item_1, found) {
             @Override
             public View getView(int position, View convertView, ViewGroup parent) {
                 TextView v = (TextView) super.getView(position, convertView, parent);
+                Target t = getItem(position);
+                v.setText(t != null && t.sub != null ? t.label + "  ·  " + t.sub : (t == null ? "" : t.label));
                 v.setTextColor(TEXT);
                 v.setTextSize(15);
                 v.setTypeface(Fonts.regular(MainActivity.this));
@@ -278,6 +294,12 @@ public class MainActivity extends Activity implements CastService.Listener {
 
         tvLog = view("", 11, Fonts.light(this), FAINT);
         root.addView(tvLog);
+
+        TextView tvMode = view("وضع التليفزيون: استقبال البث", 11, Fonts.light(this), FAINT);
+        tvMode.setGravity(Gravity.CENTER);
+        tvMode.setPadding(0, dp(30), 0, 0);
+        tvMode.setOnClickListener(v -> startActivity(new Intent(this, ReceiverActivity.class)));
+        root.addView(tvMode);
 
         setContentView(scroll);
         refreshSkip();
@@ -455,21 +477,37 @@ public class MainActivity extends Activity implements CastService.Listener {
     }
 
     private void discover() {
-        status("بدوّر على التليفزيون…", null);
+        status("بدوّر على الشاشات…", null);
         found.clear();
         adapter.notifyDataSetChanged();
         lvDevices.setVisibility(View.GONE);
         tvDevicesHint.setVisibility(View.VISIBLE);
         tvDevicesHint.setText("بدوّر…");
         new Thread(() -> {
-            final List<Renderer> devices = Ssdp.discover(MainActivity.this, 5000);
+            final List<Renderer> dlna = Ssdp.discover(MainActivity.this, 4000);
+            final List<LanDiscovery.Receiver> apps = LanDiscovery.discover(2500);
             ui.post(() -> {
                 found.clear();
-                found.addAll(devices);
+                for (LanDiscovery.Receiver r : apps) {
+                    Target t = new Target();
+                    t.app = true;
+                    t.receiver = r;
+                    t.label = r.name;
+                    t.sub = "تطبيق وصلة";
+                    found.add(t);
+                }
+                for (Renderer r : dlna) {
+                    Target t = new Target();
+                    t.app = false;
+                    t.renderer = r;
+                    t.label = r.friendlyName;
+                    t.sub = "DLNA";
+                    found.add(t);
+                }
                 adapter.notifyDataSetChanged();
                 if (found.isEmpty()) {
                     tvDevicesHint.setVisibility(View.VISIBLE);
-                    tvDevicesHint.setText("مفيش تليفزيون اتلاقى. اتأكد إن الموبايل والتليفزيون على نفس الواي فاي.");
+                    tvDevicesHint.setText("مفيش شاشة اتلاقت. اتأكد إن الموبايل والتليفزيون على نفس الواي فاي.");
                     tvTv.setText("لسه بدوّر");
                     status("", null);
                 } else {
@@ -482,9 +520,9 @@ public class MainActivity extends Activity implements CastService.Listener {
         }, "wasla-discover").start();
     }
 
-    private void select(Renderer r) {
-        selected = r;
-        tvTv.setText(r.friendlyName);
+    private void select(Target t) {
+        selected = t;
+        tvTv.setText(t.label);
     }
 
     private void play() {
@@ -500,11 +538,19 @@ public class MainActivity extends Activity implements CastService.Listener {
         i.setAction(CastService.ACTION_START);
         i.putExtra("uri", videoUri.toString());
         i.putExtra("name", videoName);
-        i.putExtra("tvName", selected.friendlyName);
-        i.putExtra("av", selected.avControl);
-        i.putExtra("avType", selected.avType);
-        i.putExtra("rc", selected.rcControl);
-        i.putExtra("rcType", selected.rcType);
+        if (selected.app) {
+            i.putExtra("kind", "app");
+            i.putExtra("recvHost", selected.receiver.host);
+            i.putExtra("recvPort", selected.receiver.port);
+            i.putExtra("tvName", selected.receiver.name);
+        } else {
+            i.putExtra("kind", "dlna");
+            i.putExtra("tvName", selected.renderer.friendlyName);
+            i.putExtra("av", selected.renderer.avControl);
+            i.putExtra("avType", selected.renderer.avType);
+            i.putExtra("rc", selected.renderer.rcControl);
+            i.putExtra("rcType", selected.renderer.rcType);
+        }
         i.putExtra("mode", phoneAudio ? "phone" : "tv");
         i.putStringArrayListExtra("playlist", playlistUris);
         i.putStringArrayListExtra("names", playlistNames);
@@ -514,7 +560,7 @@ public class MainActivity extends Activity implements CastService.Listener {
         } else {
             startService(i);
         }
-        status("ببعت " + videoName + " على " + selected.friendlyName + "…", null);
+        status("ببعت " + videoName + " على " + selected.label + "…", null);
     }
 
     private void seek(long deltaMs) {

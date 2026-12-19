@@ -20,6 +20,8 @@ import android.util.Log;
 
 import java.util.ArrayList;
 import java.util.concurrent.ExecutorService;
+import org.json.JSONObject;
+
 import java.util.concurrent.Executors;
 
 /**
@@ -75,6 +77,15 @@ public class CastService extends Service {
     private volatile String hostIp;
     private volatile int hostPort = -1;
 
+    private AppLink link;
+    private boolean appMode = false;
+    private String recvHost;
+    private int recvPort = LanDiscovery.CONTROL_PORT;
+    private volatile long appPos = -1;
+    private volatile long appDur = -1;
+    private volatile boolean appPlaying = false;
+    private volatile float tvVolume = 0.8f;
+
     private PowerManager.WakeLock wake;
     private WifiManager.WifiLock wifi;
 
@@ -128,6 +139,10 @@ public class CastService extends Service {
             tv = r;
             String m = intent.getStringExtra("mode");
             mode = m == null ? "tv" : m;
+            appMode = "app".equals(intent.getStringExtra("kind"));
+            String h = intent.getStringExtra("recvHost");
+            if (h != null) recvHost = h;
+            recvPort = intent.getIntExtra("recvPort", LanDiscovery.CONTROL_PORT);
             if (videoUri != null && r.avControl != null) {
                 startCasting();
             } else {
@@ -193,6 +208,20 @@ public class CastService extends Service {
 
     public void pauseCast() {
         net.execute(() -> {
+            if (appMode) {
+                appCommand("pause", -1);
+                MediaPlayer lp = local;
+                if (lp != null) {
+                    try {
+                        if (lp.isPlaying()) lp.pause();
+                    } catch (Exception ignored) {
+                    }
+                }
+                paused = true;
+                postPlaying(false);
+                status("واقف مؤقت");
+                return;
+            }
             try {
                 Soap.pause(tv);
             } catch (Exception e) {
@@ -213,6 +242,22 @@ public class CastService extends Service {
 
     public void resumeCast() {
         net.execute(() -> {
+            if (appMode) {
+                appCommand("play", -1);
+                if ("phone".equals(mode)) {
+                    try {
+                        long p = appPos;
+                        if (p < 0) p = 0;
+                        startLocal(p + offsetMs);
+                    } catch (Exception e) {
+                        log("مش عارف أشغل الصوت: " + shortMsg(e));
+                    }
+                }
+                paused = false;
+                postPlaying(true);
+                status("كمّل");
+                return;
+            }
             try {
                 Soap.play(tv);
             } catch (Exception e) {
@@ -285,6 +330,22 @@ public class CastService extends Service {
     /** Jump the TV (and the phone audio) forward or back by this many milliseconds. */
     public void seekBy(final long deltaMs) {
         net.execute(() -> {
+            if (appMode) {
+                long base = appPos < 0 ? 0 : appPos;
+                long target = Math.max(0, base + deltaMs);
+                appCommand("seek", target);
+                MediaPlayer lp = local;
+                if (lp != null && "phone".equals(mode)) {
+                    try {
+                        lp.seekTo((int) Math.min(Integer.MAX_VALUE, target + offsetMs));
+                    } catch (Exception ignored) {
+                    }
+                }
+                String label = deltaMs < 0 ? "رجعت " + Math.abs(deltaMs) / 1000 + " ثانية"
+                        : "قدّمت " + deltaMs / 1000 + " ثانية";
+                status(label + " · " + Soap.time(target), "app seek " + target);
+                return;
+            }
             try {
                 long pos = Soap.position(tv);
                 if (pos < 0) pos = 0;
@@ -307,6 +368,18 @@ public class CastService extends Service {
     /** Volume of whichever output is playing now: the TV's in TV mode, the phone's in headphone mode. */
     public void volumeBy(final int delta) {
         net.execute(() -> {
+            if (appMode && !"phone".equals(mode)) {
+                tvVolume = Math.max(0f, Math.min(1f, tvVolume + delta / 10f));
+                try {
+                    JSONObject vol = new JSONObject();
+                    vol.put("cmd", "vol");
+                    vol.put("v", tvVolume);
+                    link.send(vol);
+                } catch (Exception ignored) {
+                }
+                status("صوت الشاشة " + Math.round(tvVolume * 100) + "٪", "app volume " + tvVolume);
+                return;
+            }
             if ("phone".equals(mode)) {
                 phoneVolume = Math.max(0f, Math.min(1f, phoneVolume + delta / 10f));
                 MediaPlayer mp = local;
@@ -351,6 +424,73 @@ public class CastService extends Service {
         startCasting();
     }
 
+    // ---- the app-to-app link (phone to a TV running Wasla) ----
+
+    private void startAppPlayback(String url) {
+        if (link == null) {
+            link = new AppLink();
+            link.setListener(new AppLink.Listener() {
+                @Override
+                public void onStatus(long positionMs, long durationMs, boolean isPlaying) {
+                    appPos = positionMs;
+                    appDur = durationMs;
+                    appPlaying = isPlaying;
+                    postPosition(positionMs, durationMs);
+                    postPlaying(isPlaying);
+                }
+
+                @Override
+                public void onClosed(String reason) {
+                    status(reason);
+                }
+            });
+        }
+        if (!link.isOpen() && !link.connect(recvHost, recvPort)) {
+            status("مش قادر أوصل للشاشة");
+            return;
+        }
+        try {
+            JSONObject load = new JSONObject();
+            load.put("cmd", "load");
+            load.put("url", url);
+            load.put("name", videoName);
+            link.send(load);
+            Thread.sleep(300);
+            JSONObject play = new JSONObject();
+            play.put("cmd", "play");
+            link.send(play);
+            JSONObject mute = new JSONObject();
+            mute.put("cmd", "mute");
+            mute.put("on", "phone".equals(mode));
+            link.send(mute);
+            if ("phone".equals(mode)) {
+                startLocal(0);
+            } else {
+                JSONObject vol = new JSONObject();
+                vol.put("cmd", "vol");
+                vol.put("v", tvVolume);
+                link.send(vol);
+            }
+            casting = true;
+            paused = false;
+            postPlaying(true);
+            startSyncLoop();
+        } catch (Exception e) {
+            status("مش قادر أبعت للشاشة: " + shortMsg(e));
+        }
+    }
+
+    private void appCommand(String name, long ms) {
+        if (link == null) return;
+        try {
+            JSONObject o = new JSONObject();
+            o.put("cmd", name);
+            if (ms >= 0) o.put("ms", ms);
+            link.send(o);
+        } catch (Exception ignored) {
+        }
+    }
+
     public void stopEverything() {
         syncing = false;
         casting = false;
@@ -372,6 +512,15 @@ public class CastService extends Service {
             }
             stopLocal();
         });
+        if (appMode && link != null) {
+            try {
+                JSONObject stop = new JSONObject();
+                stop.put("cmd", "stop");
+                link.send(stop);
+            } catch (Exception ignored) {
+            }
+            link.close();
+        }
         if (server != null) {
             server.stop();
             server = null;
@@ -403,22 +552,26 @@ public class CastService extends Service {
                 String url = "http://" + hostIp + ":" + hostPort + "/" + Net.encodePath(videoName);
                 log("الفيديو على: " + url + " (" + (server.getLength() / (1024 * 1024)) + " ميجا)");
                 status("بجهّز " + videoName + " على " + tv.friendlyName + "…");
-                try {
-                    Soap.stop(tv);
-                } catch (Exception ignored) {
-                }
-                Thread.sleep(250);
-                Soap.setUri(tv, url);
-                Thread.sleep(350);
-                Soap.play(tv);
-                casting = true;
-                paused = false;
-                postPlaying(true);
-                startSyncLoop();
-                if ("phone".equals(mode)) {
-                    startPhoneAudio();
+                if (appMode) {
+                    startAppPlayback(url);
                 } else {
-                    restoreTvSound();
+                    try {
+                        Soap.stop(tv);
+                    } catch (Exception ignored) {
+                    }
+                    Thread.sleep(250);
+                    Soap.setUri(tv, url);
+                    Thread.sleep(350);
+                    Soap.play(tv);
+                    casting = true;
+                    paused = false;
+                    postPlaying(true);
+                    startSyncLoop();
+                    if ("phone".equals(mode)) {
+                        startPhoneAudio();
+                    } else {
+                        restoreTvSound();
+                    }
                 }
                 status("شغّال على " + tv.friendlyName);
             } catch (Exception e) {
@@ -547,22 +700,31 @@ public class CastService extends Service {
 
     private void syncOnce() throws Exception {
         if (!casting) return;
-        long[] info = Soap.positionInfo(tv);
-        long tvPos = info[0];
-        long dur = info[1];
+        long tvPos;
+        long dur;
+        if (appMode) {
+            tvPos = appPos;
+            dur = appDur;
+        } else {
+            long[] info = Soap.positionInfo(tv);
+            tvPos = info[0];
+            dur = info[1];
+        }
         postPosition(tvPos, dur);
         if (!"phone".equals(mode)) return;
         MediaPlayer mp = local;
         if (mp == null) return;
-        String state = Soap.transportState(tv);
-        if (state.contains("PAUSED")) {
-            try {
-                if (mp.isPlaying()) mp.pause();
-            } catch (Exception ignored) {
+        if (!appMode) {
+            String state = Soap.transportState(tv);
+            if (state.contains("PAUSED")) {
+                try {
+                    if (mp.isPlaying()) mp.pause();
+                } catch (Exception ignored) {
+                }
+                return;
             }
-            return;
+            if (state.contains("STOPPED") || state.contains("NO_MEDIA")) return;
         }
-        if (state.contains("STOPPED") || state.contains("NO_MEDIA")) return;
         if (tvPos < 0) return;
         long target = Math.max(0, tvPos + offsetMs);
         long localPos;
@@ -572,12 +734,13 @@ public class CastService extends Service {
             return;
         }
         long diff = localPos - target;
-        if (Math.abs(diff) > 400) {
+        long tolerance = appMode ? 120 : 400;
+        if (Math.abs(diff) > tolerance) {
             mp.seekTo((int) Math.min(Integer.MAX_VALUE, target));
             log("تظبيط تلقائي: كان في فرق " + diff + " مللي ثانية");
         }
         try {
-            if (!mp.isPlaying() && state.contains("PLAYING")) mp.start();
+            if (!mp.isPlaying() && (appMode ? appPlaying : true)) mp.start();
         } catch (Exception ignored) {
         }
     }

@@ -94,6 +94,7 @@ public class BrowserActivity extends Activity {
     }
 
     private boolean hasPermission() {
+        if (Build.VERSION.SDK_INT < 23) return true;
         for (String p : permissions()) {
             if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) return false;
         }
