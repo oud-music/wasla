@@ -265,9 +265,10 @@ public class HttpFileServer {
                     continue;
                 }
                 active.incrementAndGet();
+                final long connNo = n;
                 Thread t = new Thread(() -> {
                     try {
-                        handle(s);
+                        handle(s, connNo);
                     } finally {
                         active.decrementAndGet();
                     }
@@ -280,16 +281,21 @@ public class HttpFileServer {
         }
     }
 
-    private void handle(Socket s) {
+    private void handle(Socket s, long connNo) {
         try {
-            s.setSoTimeout(20000);
+            s.setSoTimeout(5000);
             s.setTcpNoDelay(true);
             InputStream in = new BufferedInputStream(s.getInputStream());
-            String head = readHead(in);
+            ByteArrayOutputStream raw = new ByteArrayOutputStream();
+            String head = readHead(in, raw);
             if (head == null) {
+                logRequest("اتصال #" + connNo + " من " + s.getInetAddress().getHostAddress()
+                        + " اتقفل بدون أي بايت", 0);
                 s.close();
                 return;
             }
+            logRequest("اتصال #" + connNo + " أول " + Math.min(300, raw.size()) + " بايت: "
+                    + preview(raw.toByteArray()), 0);
             String[] lines = head.split("\r\n");
             String method = lines.length > 0 ? lines[0].trim() : "GET";
             String path = "/";
@@ -377,6 +383,12 @@ public class HttpFileServer {
             s.close();
             logRequest(method + " " + path + " → " + (partial ? "206" : "200") + " "
                     + (written / (1024 * 1024)) + " ميجا", written);
+        } catch (java.net.SocketTimeoutException e) {
+            logRequest("اتصال #" + connNo + ": مفيش أي بيانات خلال ٥ ثواني", 0);
+            try {
+                s.close();
+            } catch (IOException ignored) {
+            }
         } catch (Exception e) {
             Log.w(TAG, "http " + e);
             try {
@@ -401,18 +413,43 @@ public class HttpFileServer {
         }
     }
 
-    private String readHead(InputStream in) throws IOException {
+    private String readHead(InputStream in, ByteArrayOutputStream raw) throws IOException {
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         int prev = -1;
         int b;
         while ((b = in.read()) >= 0) {
             bos.write(b);
+            if (raw.size() < 512) raw.write(b);
             if (prev == '\n' && b == '\n') break;
             if (bos.size() > 16384) break;
             prev = b;
         }
         if (bos.size() == 0) return null;
         return new String(bos.toByteArray(), "UTF-8");
+    }
+
+    /** Text when it looks like text, hex otherwise. */
+    private static String preview(byte[] data) {
+        int n = Math.min(data.length, 300);
+        boolean text = true;
+        for (int i = 0; i < n; i++) {
+            int c = data[i] & 0xff;
+            if (c != 9 && c != 10 && c != 13 && (c < 32 || c > 126)) {
+                text = false;
+                break;
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        if (text) {
+            for (int i = 0; i < n; i++) sb.append((char) (data[i] & 0xff));
+            return sb.toString().replace("\r", "\\r").replace("\n", "\\n");
+        }
+        int hex = Math.min(data.length, 120);
+        for (int i = 0; i < hex; i++) {
+            sb.append(String.format("%02x", data[i] & 0xff));
+            if (i % 2 == 1) sb.append(' ');
+        }
+        return "hex " + sb;
     }
 
     /** "bytes=start-end" / "bytes=start-" / "bytes=-suffix" into {start,end}. Null when unsatisfiable. */

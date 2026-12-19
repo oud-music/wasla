@@ -148,7 +148,7 @@ public class CastService extends Service {
             String h = intent.getStringExtra("recvHost");
             if (h != null) recvHost = h;
             recvPort = intent.getIntExtra("recvPort", LanDiscovery.CONTROL_PORT);
-            if (videoUri != null && r.avControl != null) {
+            if (videoUri != null && (appMode || r.avControl != null)) {
                 startCasting();
             } else {
                 status("ناقص فيديو أو تليفزيون");
@@ -622,7 +622,12 @@ public class CastService extends Service {
                     }
                     Thread.sleep(250);
                     String sink = Soap.getProtocolInfo(tv);
-                    if (!sink.isEmpty()) log("التليفزيون بيعلن: " + sink);
+                    if (!sink.isEmpty()) {
+                        String[] entries = sink.split(",");
+                        String first = entries[0].trim();
+                        if (first.length() > 90) first = first.substring(0, 90);
+                        log("التليفزيون بيعلن " + entries.length + " بروتوكول، أولها: " + first);
+                    }
                     playOnTv(url);
                     watchFetch();
                     casting = true;

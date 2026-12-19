@@ -198,6 +198,19 @@ public class MainActivity extends Activity implements CastService.Listener {
         tvCard.addView(find, findLp);
         root.addView(tvCard);
 
+        root.addView(sectionLabel("تطبيق وصلة على التليفزيون"));
+        LinearLayout appCard = card();
+        appCard.addView(view("الأسرع والأنضف: التليفزيون يفتح تطبيق وصلة ويستقبل", 13, Fonts.regular(this), MUTED));
+        TextView appBtn = view("شغّل على تطبيق وصلة", 15, Fonts.demi(this), ACCENT);
+        appBtn.setGravity(Gravity.CENTER);
+        appBtn.setBackground(drawable(0x00000000, ACCENT, 14));
+        appBtn.setOnClickListener(v -> playOnAppReceiver());
+        LinearLayout.LayoutParams appLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+        appLp.topMargin = dp(14);
+        appCard.addView(appBtn, appLp);
+        root.addView(appCard);
+
         root.addView(sectionLabel("الصوت من"));
         LinearLayout seg = new LinearLayout(this);
         seg.setOrientation(LinearLayout.HORIZONTAL);
@@ -572,6 +585,27 @@ public class MainActivity extends Activity implements CastService.Listener {
             startService(i);
         }
         status("ببعت " + videoName + " على " + selected.label + "…", null);
+    }
+
+    /** One tap on the app receiver: the route that does not depend on the TV's DLNA at all. */
+    private void playOnAppReceiver() {
+        if (videoUri == null) {
+            toast("اختار فيديو الأول");
+            return;
+        }
+        Target app = null;
+        for (Target t : found) {
+            if (t.app) {
+                app = t;
+                break;
+            }
+        }
+        if (app == null) {
+            status("مفيش تطبيق وصلة ظاهر على الشبكة — ثبّت الـAPK على التليفزيون وافتحه، وبعدين دوّر تاني.", null);
+            return;
+        }
+        select(app);
+        play();
     }
 
     /** Cast a tiny bundled clip: the quickest way to tell a TV problem from a file problem. */
