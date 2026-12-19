@@ -175,6 +175,10 @@ public class CastService extends Service {
         return paused;
     }
 
+    public int getIndex() {
+        return index;
+    }
+
     public boolean canSkip() {
         return playlist != null && playlist.size() > 1 && index >= 0 && index < playlist.size();
     }

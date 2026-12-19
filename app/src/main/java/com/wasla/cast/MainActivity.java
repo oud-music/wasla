@@ -552,6 +552,10 @@ public class MainActivity extends Activity implements CastService.Listener {
     @Override
     public void onUpdate(String statusText, String logLine) {
         if (statusText != null) tvStatus.setText(statusText);
+        if (svc != null) {
+            playlistIndex = svc.getIndex();
+            refreshSkip();
+        }
         if (logLine != null) {
             logBuf.append(logLine).append('\n');
             String[] lines = logBuf.toString().split("\n");
