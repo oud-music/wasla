@@ -19,20 +19,34 @@ import android.widget.TextView;
 
 import org.json.JSONObject;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.io.OutputStreamWriter;
+import java.io.RandomAccessFile;
 import java.io.Writer;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.Locale;
 
 /**
- * The TV side: sits ready, receives a video from the phone over the LAN, plays it
- * full screen with no on-screen controls, and reports its position every half second
- * so the phone can line its own audio up with the picture.
+ * The TV side: sits ready, receives a video from the phone, plays it full screen with
+ * no on-screen controls, and reports its position every half second so the phone can
+ * line its own audio up with the picture.
+ *
+ * It first lets the phone serve the file (the TV pulls). If the TV cannot reach the
+ * phone at all, the phone pushes the bytes down a socket instead and the TV plays the
+ * growing local copy.
  */
 public class ReceiverActivity extends Activity {
 
@@ -52,9 +66,16 @@ public class ReceiverActivity extends Activity {
     private volatile boolean running = false;
     private DatagramSocket udp;
     private ServerSocket tcp;
+    private ServerSocket dataServer;
+    private ServerSocket localServer;
     private volatile Socket client;
     private volatile Writer clientOut;
-    private Thread udpThread, tcpThread, statusThread;
+    private Thread udpThread, tcpThread, dataThread, localThread, statusThread;
+
+    private volatile File streamFile;
+    private volatile long downloaded = 0;
+    private volatile long expected = -1;
+    private volatile boolean receiving = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -141,6 +162,8 @@ public class ReceiverActivity extends Activity {
         running = true;
         startUdp();
         startTcp();
+        startDataServer();
+        startLocalServer();
         startStatusLoop();
     }
 
@@ -151,6 +174,8 @@ public class ReceiverActivity extends Activity {
         stopPlayer();
         super.onStop();
     }
+
+    // ---- discovery ----
 
     private void startUdp() {
         udpThread = new Thread(() -> {
@@ -176,6 +201,8 @@ public class ReceiverActivity extends Activity {
         udpThread.setDaemon(true);
         udpThread.start();
     }
+
+    // ---- control ----
 
     private void startTcp() {
         tcpThread = new Thread(() -> {
@@ -229,7 +256,10 @@ public class ReceiverActivity extends Activity {
         String c = cmd.optString("cmd", "");
         if ("load".equals(c)) {
             final String url = cmd.optString("url", "");
-            if (!url.isEmpty()) runOnUiThread(() -> startVideo(url));
+            if (!url.isEmpty()) {
+                runOnUiThread(() -> startVideo(url));
+                startPullWatchdog(url);
+            }
         } else if ("play".equals(c)) {
             runOnUiThread(() -> {
                 if (player != null) {
@@ -284,6 +314,241 @@ public class ReceiverActivity extends Activity {
             runOnUiThread(this::stopPlayer);
         }
     }
+
+    private void sendToPhone(JSONObject o) {
+        Writer w = clientOut;
+        if (w == null) return;
+        try {
+            synchronized (this) {
+                w.write(o.toString());
+                w.write("\n");
+                w.flush();
+            }
+        } catch (Exception e) {
+            clientOut = null;
+        }
+    }
+
+    /** If the TV cannot pull the file from the phone, ask the phone to push it instead. */
+    private void startPullWatchdog(final String url) {
+        new Thread(() -> {
+            try {
+                Thread.sleep(6000);
+            } catch (InterruptedException e) {
+                return;
+            }
+            MediaPlayer mp = player;
+            boolean ok = false;
+            if (mp != null) {
+                try {
+                    ok = mp.isPlaying() && mp.getCurrentPosition() > 0;
+                } catch (Exception ignored) {
+                }
+            }
+            if (ok || receiving) return;
+            JSONObject o = new JSONObject();
+            try {
+                o.put("need", "push");
+                sendToPhone(o);
+            } catch (Exception ignored) {
+            }
+            runOnUiThread(() -> tvState.setText("بستنى الموبايل يبعت الفيديو…"));
+        }, "wasla-pull-watch").start();
+    }
+
+    // ---- push: the phone sends the bytes ----
+
+    private void startDataServer() {
+        dataThread = new Thread(() -> {
+            try {
+                dataServer = new ServerSocket();
+                dataServer.setReuseAddress(true);
+                dataServer.bind(new InetSocketAddress(LanDiscovery.DATA_PORT));
+                while (running) {
+                    Socket s = dataServer.accept();
+                    s.setTcpNoDelay(true);
+                    new Thread(() -> receiveStream(s), "wasla-recv-data").start();
+                }
+            } catch (Exception ignored) {
+            }
+        }, "wasla-recv-data-accept");
+        dataThread.setDaemon(true);
+        dataThread.start();
+    }
+
+    private void receiveStream(Socket s) {
+        FileOutputStream fos = null;
+        try {
+            InputStream in = new BufferedInputStream(s.getInputStream(), 128 * 1024);
+            String header = readLine(in);
+            long size = -1;
+            try {
+                JSONObject o = new JSONObject(header);
+                size = o.optLong("size", -1);
+            } catch (Exception ignored) {
+            }
+            expected = size;
+            File f = new File(getCacheDir(), "push_stream.mp4");
+            if (f.exists()) f.delete();
+            streamFile = f;
+            downloaded = 0;
+            receiving = true;
+            fos = new FileOutputStream(f);
+            final boolean[] started = {false};
+            byte[] buf = new byte[64 * 1024];
+            long total = 0;
+            int n;
+            while (running && (n = in.read(buf)) > 0) {
+                fos.write(buf, 0, n);
+                total += n;
+                downloaded = total;
+                if (!started[0] && total >= 4 * 1024 * 1024) {
+                    started[0] = true;
+                    runOnUiThread(() -> startVideo("http://127.0.0.1:8801/v/1.mp4"));
+                }
+            }
+            receiving = false;
+            if (!started[0] && total > 0) {
+                runOnUiThread(() -> startVideo("http://127.0.0.1:8801/v/1.mp4"));
+            }
+        } catch (Exception ignored) {
+        } finally {
+            receiving = false;
+            if (fos != null) {
+                try {
+                    fos.close();
+                } catch (Exception ignored) {
+                }
+            }
+            try {
+                s.close();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    // ---- local server for the growing file ----
+
+    private void startLocalServer() {
+        localThread = new Thread(() -> {
+            try {
+                localServer = new ServerSocket();
+                localServer.setReuseAddress(true);
+                localServer.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 8801));
+                while (running) {
+                    Socket s = localServer.accept();
+                    new Thread(() -> serveLocal(s), "wasla-recv-local").start();
+                }
+            } catch (Exception ignored) {
+            }
+        }, "wasla-recv-local-accept");
+        localThread.setDaemon(true);
+        localThread.start();
+    }
+
+    private void serveLocal(Socket s) {
+        try {
+            s.setSoTimeout(30000);
+            InputStream in = new BufferedInputStream(s.getInputStream());
+            String head = readHead(in);
+            if (head == null) {
+                s.close();
+                return;
+            }
+            long start = 0;
+            long end = -1;
+            for (String line : head.split("\r\n")) {
+                int c = line.indexOf(':');
+                if (c <= 0) continue;
+                if (!line.substring(0, c).trim().toLowerCase(Locale.US).equals("range")) continue;
+                String v = line.substring(c + 1).trim().toLowerCase(Locale.US);
+                if (!v.startsWith("bytes=")) continue;
+                v = v.substring(6).trim();
+                int dash = v.indexOf('-');
+                if (dash < 0) continue;
+                String a = v.substring(0, dash).trim();
+                String b = v.substring(dash + 1).trim();
+                if (!a.isEmpty()) start = Long.parseLong(a);
+                if (!b.isEmpty()) end = Long.parseLong(b);
+            }
+            long waited = 0;
+            while (running && downloaded <= start && waited < 20000) {
+                Thread.sleep(50);
+                waited += 50;
+            }
+            long avail = downloaded;
+            if (avail <= start) {
+                s.close();
+                return;
+            }
+            if (end < 0 || end >= avail) end = avail - 1;
+            long len = end - start + 1;
+            String total = expected > 0 ? String.valueOf(expected) : "*";
+            OutputStream out = new BufferedOutputStream(s.getOutputStream(), 64 * 1024);
+            String headers = "HTTP/1.1 206 Partial Content\r\n"
+                    + "Content-Type: video/mp4\r\n"
+                    + "Content-Range: bytes " + start + "-" + end + "/" + total + "\r\n"
+                    + "Content-Length: " + len + "\r\n"
+                    + "Accept-Ranges: bytes\r\n"
+                    + "Connection: close\r\n\r\n";
+            out.write(headers.getBytes("UTF-8"));
+            File f = streamFile;
+            if (f == null) {
+                s.close();
+                return;
+            }
+            RandomAccessFile raf = new RandomAccessFile(f, "r");
+            try {
+                raf.seek(start);
+                byte[] buf = new byte[64 * 1024];
+                long remaining = len;
+                while (remaining > 0 && running) {
+                    int r = raf.read(buf, 0, (int) Math.min(buf.length, remaining));
+                    if (r < 0) {
+                        if (receiving) {
+                            Thread.sleep(30);
+                            continue;
+                        }
+                        break;
+                    }
+                    out.write(buf, 0, r);
+                    remaining -= r;
+                }
+            } finally {
+                raf.close();
+            }
+            out.flush();
+            s.close();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private String readLine(InputStream in) throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        int b;
+        while ((b = in.read()) >= 0) {
+            if (b == '\n') break;
+            if (b != '\r') bos.write(b);
+            if (bos.size() > 8192) break;
+        }
+        return new String(bos.toByteArray(), "UTF-8");
+    }
+
+    private String readHead(InputStream in) throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        int prev = -1;
+        int b;
+        while ((b = in.read()) >= 0) {
+            bos.write(b);
+            if (prev == '\n' && b == '\n') break;
+            if (bos.size() > 16384) break;
+            prev = b;
+        }
+        if (bos.size() == 0) return null;
+        return new String(bos.toByteArray(), "UTF-8");
+    }
+
+    // ---- playback ----
 
     private void startVideo(String url) {
         stopPlayer();
@@ -356,11 +621,10 @@ public class ReceiverActivity extends Activity {
                 } catch (InterruptedException e) {
                     break;
                 }
-                Writer w = clientOut;
-                if (w == null) continue;
+                if (clientOut == null) continue;
                 MediaPlayer mp = player;
+                JSONObject o = new JSONObject();
                 try {
-                    JSONObject o = new JSONObject();
                     long pos = -1;
                     long dur = -1;
                     boolean isPlaying = false;
@@ -375,12 +639,10 @@ public class ReceiverActivity extends Activity {
                     o.put("pos", pos);
                     o.put("dur", dur);
                     o.put("playing", isPlaying);
-                    w.write(o.toString());
-                    w.write("\n");
-                    w.flush();
-                } catch (Exception e) {
-                    clientOut = null;
+                    o.put("push", receiving);
+                } catch (Exception ignored) {
                 }
+                sendToPhone(o);
             }
         }, "wasla-recv-status");
         statusThread.setDaemon(true);
@@ -394,6 +656,14 @@ public class ReceiverActivity extends Activity {
         }
         try {
             if (tcp != null) tcp.close();
+        } catch (Exception ignored) {
+        }
+        try {
+            if (dataServer != null) dataServer.close();
+        } catch (Exception ignored) {
+        }
+        try {
+            if (localServer != null) localServer.close();
         } catch (Exception ignored) {
         }
         try {

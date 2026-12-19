@@ -85,6 +85,7 @@ public class CastService extends Service {
     private volatile long appDur = -1;
     private volatile boolean appPlaying = false;
     private volatile float tvVolume = 0.8f;
+    private volatile boolean pushing = false;
 
     private PowerManager.WakeLock wake;
     private WifiManager.WifiLock wifi;
@@ -445,6 +446,11 @@ public class CastService extends Service {
                 public void onClosed(String reason) {
                     status(reason);
                 }
+
+                @Override
+                public void onNeedPush() {
+                    startPush();
+                }
             });
         }
         if (!link.isOpen() && !link.connect(recvHost, recvPort)) {
@@ -480,6 +486,54 @@ public class CastService extends Service {
         } catch (Exception e) {
             status("مش قادر أبعت للشاشة: " + shortMsg(e));
         }
+    }
+
+    /** Push mode: send the file straight down a socket to the TV, so the TV never dials us. */
+    private void startPush() {
+        if (pushing) return;
+        pushing = true;
+        log("الشاشة طلبت الدفع — ببعت الفيديو من الموبايل للشاشة على طول");
+        new Thread(() -> {
+            java.net.Socket s = null;
+            try {
+                s = new java.net.Socket();
+                s.connect(new java.net.InetSocketAddress(recvHost, LanDiscovery.DATA_PORT), 5000);
+                s.setTcpNoDelay(true);
+                java.io.OutputStream out = s.getOutputStream();
+                JSONObject header = new JSONObject();
+                header.put("name", videoName);
+                header.put("size", server == null ? -1 : server.getLength());
+                header.put("mime", server == null ? "video/mp4" : server.getMime());
+                out.write((header.toString() + "\n").getBytes("UTF-8"));
+                out.flush();
+                java.io.InputStream in = getContentResolver().openInputStream(videoUri);
+                byte[] buf = new byte[64 * 1024];
+                long sent = 0;
+                long lastLog = 0;
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                    sent += n;
+                    if (sent - lastLog >= 32L * 1024 * 1024) {
+                        lastLog = sent;
+                        log("دفعت " + (sent / (1024 * 1024)) + " ميجا");
+                    }
+                }
+                out.flush();
+                in.close();
+                log("خلصت الدفع: " + (sent / (1024 * 1024)) + " ميجا");
+            } catch (Exception e) {
+                log("الدفع فشل: " + shortMsg(e));
+            } finally {
+                pushing = false;
+                if (s != null) {
+                    try {
+                        s.close();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }, "wasla-push").start();
     }
 
     private void appCommand(String name, long ms) {
@@ -546,6 +600,8 @@ public class CastService extends Service {
                     server.setFile(videoUri);
                 }
                 hostPort = server.start();
+                log("السيرفر بيسمع على " + server.listenAddress()
+                        + " · عناوين الموبايل: " + Net.allIpv4());
                 hostIp = Net.ipAddress(CastService.this);
                 if (hostIp == null) {
                     status("الموبايل مش متوصل بواي فاي", "مفيش IP للواي فاي");

@@ -19,6 +19,7 @@ public class LanDiscovery {
 
     public static final int DISCOVERY_PORT = 8798;
     public static final int CONTROL_PORT = 8799;
+    public static final int DATA_PORT = 8800;
     private static final String TAG = "Wasla";
 
     public static class Receiver {

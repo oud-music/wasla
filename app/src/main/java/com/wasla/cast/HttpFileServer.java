@@ -49,6 +49,7 @@ public class HttpFileServer {
     private final AtomicInteger active = new AtomicInteger(0);
     private volatile RequestLog requestLog;
     private final AtomicLong served = new AtomicLong();
+    private final AtomicLong accepted = new AtomicLong();
 
     public HttpFileServer(Context ctx, Uri uri) throws IOException {
         this.cr = ctx.getApplicationContext().getContentResolver();
@@ -229,6 +230,14 @@ public class HttpFileServer {
         return port;
     }
 
+    public String listenAddress() {
+        return "0.0.0.0:" + port;
+    }
+
+    public long getAcceptedCount() {
+        return accepted.get();
+    }
+
     public synchronized void stop() {
         running = false;
         try {
@@ -243,6 +252,11 @@ public class HttpFileServer {
         while (running) {
             try {
                 Socket s = server.accept();
+                long n = accepted.incrementAndGet();
+                RequestLog rl = requestLog;
+                if (rl != null) {
+                    rl.onRequest("اتصال TCP #" + n + " من " + s.getInetAddress().getHostAddress(), 0);
+                }
                 if (active.get() >= MAX_CONNECTIONS) {
                     try {
                         s.close();

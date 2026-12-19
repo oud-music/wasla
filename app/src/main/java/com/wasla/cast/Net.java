@@ -40,6 +40,23 @@ public class Net {
         return null;
     }
 
+    /** Every IPv4 address on the device, so the log can show which one the TV would need. */
+    public static String allIpv4() {
+        StringBuilder sb = new StringBuilder();
+        try {
+            for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                for (InetAddress a : Collections.list(ni.getInetAddresses())) {
+                    if (!(a instanceof Inet4Address) || a.isLoopbackAddress()) continue;
+                    if (sb.length() > 0) sb.append(", ");
+                    sb.append(ni.getName()).append("=").append(a.getHostAddress());
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return sb.length() == 0 ? "مفيش" : sb.toString();
+    }
+
     public static String encodePath(String name) {
         if (name == null || name.isEmpty()) return "video";
         try {

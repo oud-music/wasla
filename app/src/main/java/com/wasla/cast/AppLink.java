@@ -21,6 +21,8 @@ public class AppLink {
         void onStatus(long positionMs, long durationMs, boolean playing);
 
         void onClosed(String reason);
+
+        void onNeedPush();
     }
 
     private static final String TAG = "Wasla";
@@ -51,6 +53,11 @@ public class AppLink {
                         if (line.trim().isEmpty()) continue;
                         try {
                             JSONObject o = new JSONObject(line);
+                            if ("push".equals(o.optString("need", ""))) {
+                                Listener l = listener;
+                                if (l != null) l.onNeedPush();
+                                continue;
+                            }
                             if (o.has("pos")) {
                                 Listener l = listener;
                                 if (l != null) {
