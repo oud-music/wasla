@@ -177,6 +177,13 @@ public class CastService extends Service {
         return videoUri;
     }
 
+    /** The screen can hand the video straight to the service, so a missing extra cannot lose it. */
+    public void setVideo(Uri uri, String name) {
+        if (uri == null) return;
+        videoUri = uri;
+        videoName = name == null || name.isEmpty() ? uri.getLastPathSegment() : name;
+    }
+
     public String getVideoName() {
         return videoName;
     }

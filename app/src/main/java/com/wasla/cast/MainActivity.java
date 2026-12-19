@@ -92,6 +92,9 @@ public class MainActivity extends Activity implements CastService.Listener {
             svc = ((CastService.LocalBinder) binder).get();
             if (svc == null) return;
             svc.setListener(MainActivity.this);
+            if (videoUri != null) {
+                svc.setVideo(videoUri, videoName);
+            }
             if (videoUri == null && svc.getVideoUri() != null) {
                 videoUri = svc.getVideoUri();
                 videoName = svc.getVideoName();
@@ -115,7 +118,31 @@ public class MainActivity extends Activity implements CastService.Listener {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         buildUi();
+        if (savedInstanceState != null) {
+            String uri = savedInstanceState.getString("videoUri");
+            if (uri != null) videoUri = Uri.parse(uri);
+            videoName = savedInstanceState.getString("videoName");
+            ArrayList<String> uris = savedInstanceState.getStringArrayList("playlist");
+            ArrayList<String> names = savedInstanceState.getStringArrayList("names");
+            if (uris != null) playlistUris = uris;
+            if (names != null) playlistNames = names;
+            playlistIndex = savedInstanceState.getInt("index", 0);
+            if (videoUri != null) {
+                tvFile.setText(fileLine());
+                tvFile.setTextColor(MUTED);
+            }
+        }
         askNotifications();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        if (videoUri != null) out.putString("videoUri", videoUri.toString());
+        out.putString("videoName", videoName);
+        out.putStringArrayList("playlist", playlistUris);
+        out.putStringArrayList("names", playlistNames);
+        out.putInt("index", playlistIndex);
     }
 
     @Override
@@ -461,8 +488,9 @@ public class MainActivity extends Activity implements CastService.Listener {
             videoUri = u;
             String given = data.getStringExtra("name");
             videoName = given != null && !given.isEmpty() ? given : nameOf(u);
-            tvFile.setText(videoName);
+            tvFile.setText(fileLine());
             tvFile.setTextColor(MUTED);
+            if (svc != null) svc.setVideo(videoUri, videoName);
 
             ArrayList<String> uris = data.getStringArrayListExtra("playlist");
             ArrayList<String> names = data.getStringArrayListExtra("names");
@@ -473,6 +501,22 @@ public class MainActivity extends Activity implements CastService.Listener {
 
             if (found.isEmpty()) discover();
         }
+    }
+
+    private String fileLine() {
+        if (videoUri == null) return "مفيش فيديو مختار";
+        long size = 0;
+        Cursor c = null;
+        try {
+            c = getContentResolver().query(videoUri, new String[]{OpenableColumns.SIZE}, null, null, null);
+            if (c != null && c.moveToFirst() && !c.isNull(0)) size = c.getLong(0);
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        if (size <= 0) return videoName;
+        long mb = size / (1024 * 1024);
+        return videoName + " · " + (mb >= 1024 ? (mb / 1024) + " جيجا" : Math.max(1, mb) + " ميجا");
     }
 
     private String nameOf(Uri u) {
@@ -559,6 +603,7 @@ public class MainActivity extends Activity implements CastService.Listener {
     private void select(Target t) {
         selected = t;
         tvTv.setText(t.label);
+        status("الشاشة: " + (t.app ? "تطبيق وصلة — " : "DLNA — ") + t.label, null);
     }
 
     private Intent castIntent() {
@@ -587,10 +632,12 @@ public class MainActivity extends Activity implements CastService.Listener {
     private void play() {
         if (videoUri == null) {
             toast("اختار فيديو الأول");
+            status("مفيش فيديو مختار — اختار فيديو الأول", null);
             return;
         }
         if (selected == null) {
-            toast("دوّر على الشاشة الأول");
+            toast("اختار شاشة الأول");
+            status("مفيش شاشة مختارة — اختار شاشة الأول", null);
             return;
         }
         Intent i = castIntent();
