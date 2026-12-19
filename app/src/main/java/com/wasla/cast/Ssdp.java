@@ -131,6 +131,9 @@ public class Ssdp {
                 } else if (type.contains("RenderingControl")) {
                     r.rcControl = abs;
                     r.rcType = type.trim();
+                } else if (type.contains("ConnectionManager")) {
+                    r.cmControl = abs;
+                    r.cmType = type.trim();
                 }
             }
             return r;

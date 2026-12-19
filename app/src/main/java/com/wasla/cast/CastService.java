@@ -22,6 +22,8 @@ import java.util.ArrayList;
 import java.util.concurrent.ExecutorService;
 import org.json.JSONObject;
 
+import java.io.IOException;
+
 import java.util.concurrent.Executors;
 
 /**
@@ -619,23 +621,9 @@ public class CastService extends Service {
                     } catch (Exception ignored) {
                     }
                     Thread.sleep(250);
-                    Soap.setUri(tv, url);
-                    Thread.sleep(350);
-                    try {
-                        Soap.play(tv);
-                    } catch (Exception playError) {
-                        log("Play رفض الأمر: " + shortMsg(playError) + " — بجرب بميتاداتا DLNA");
-                        try {
-                            Soap.setUriWithMeta(tv, url, server.getMime(), videoName);
-                            Thread.sleep(400);
-                            Soap.play(tv);
-                        } catch (Exception second) {
-                            log("برضه رفض: " + shortMsg(second) + " — بجرب بروتوكول مفتوح");
-                            Soap.setUriWithMetaAny(tv, url, videoName);
-                            Thread.sleep(400);
-                            Soap.play(tv);
-                        }
-                    }
+                    String sink = Soap.getProtocolInfo(tv);
+                    if (!sink.isEmpty()) log("التليفزيون بيعلن: " + sink);
+                    playOnTv(url);
                     watchFetch();
                     casting = true;
                     paused = false;
@@ -653,6 +641,70 @@ public class CastService extends Service {
                 log("تفاصيل: " + e);
             }
         });
+    }
+
+    /**
+     * Tries the DIDL shapes a renderer might demand, in order, logging each answer
+     * so a fault body tells us exactly what the TV refused.
+     */
+    private void playOnTv(String url) throws IOException {
+        String mime = server.getMime();
+        boolean set = false;
+        try {
+            Soap.setUri(tv, url);
+            log("SetAVTransportURI بدون ميتاداتا ✓");
+            set = true;
+        } catch (Exception e) {
+            logError("SetAVTransportURI بدون ميتاداتا رفض: ", e);
+        }
+        if (!set) {
+            try {
+                Soap.setUriWithMeta(tv, url, mime, videoName);
+                log("SetAVTransportURI بميتاداتا " + mime + " ✓");
+                set = true;
+            } catch (Exception e) {
+                logError("SetAVTransportURI بالميتاداتا رفض: ", e);
+            }
+        }
+        if (!set) {
+            try {
+                Soap.setUriWithMetaPn(tv, url, mime, "AVC_MP4_HP_HD_AAC", videoName);
+                log("SetAVTransportURI ببروفايل DLNA ✓");
+                set = true;
+            } catch (Exception e) {
+                logError("SetAVTransportURI بالبروفايل رفض: ", e);
+            }
+        }
+        if (!set) {
+            try {
+                Soap.setUriWithMetaAny(tv, url, videoName);
+                log("SetAVTransportURI ببروتوكول مفتوح ✓");
+                set = true;
+            } catch (Exception e) {
+                logError("SetAVTransportURI بالمفتوح رفض: ", e);
+            }
+        }
+        if (!set) throw new IOException("كل تركيبات DIDL اترفضت");
+        try {
+            Soap.play(tv);
+            log("Play ✓");
+        } catch (Exception e) {
+            logError("Play رفض: ", e);
+            try {
+                Soap.seek(tv, 0);
+                Thread.sleep(200);
+            } catch (Exception ignored) {
+            }
+            Soap.play(tv);
+            log("Play بعد Seek(0) ✓");
+        }
+    }
+
+    private void logError(String prefix, Exception e) {
+        String m = e.getMessage();
+        if (m == null) m = e.getClass().getSimpleName();
+        if (m.length() > 300) m = m.substring(0, 300);
+        log(prefix + m);
     }
 
     /**

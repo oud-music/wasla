@@ -90,6 +90,24 @@ public class Soap {
                         + "<CurrentURIMetaData>" + esc(didl) + "</CurrentURIMetaData>");
     }
 
+    /** Metadata naming a DLNA profile, for renderers that only accept a known PN. */
+    public static void setUriWithMetaPn(Renderer r, String uri, String mime, String pn, String title)
+            throws IOException {
+        String protocolInfo = "http-get:*:" + mime + ":DLNA.ORG_PN=" + pn + ";DLNA.ORG_OP=01;DLNA.ORG_CI=0";
+        String didl = "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" "
+                + "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "
+                + "xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">"
+                + "<item id=\"0\" parentID=\"-1\" restricted=\"1\">"
+                + "<dc:title>" + esc(title) + "</dc:title>"
+                + "<upnp:class>object.item.videoItem</upnp:class>"
+                + "<res protocolInfo=\"" + esc(protocolInfo) + "\">" + esc(uri) + "</res>"
+                + "</item></DIDL-Lite>";
+        call(r.avControl, r.avType, "SetAVTransportURI",
+                "<InstanceID>0</InstanceID>"
+                        + "<CurrentURI>" + esc(uri) + "</CurrentURI>"
+                        + "<CurrentURIMetaData>" + esc(didl) + "</CurrentURIMetaData>");
+    }
+
     public static void play(Renderer r) throws IOException {
         call(r.avControl, r.avType, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>");
     }
@@ -230,7 +248,21 @@ public class Soap {
 
     private static String shorten(String s) {
         if (s == null) return "";
-        s = s.replace('\n', ' ').trim();
-        return s.length() > 200 ? s.substring(0, 200) : s;
+        s = s.replace('\n', ' ').replace('\r', ' ').trim();
+        return s.length() > 300 ? s.substring(0, 300) : s;
+    }
+
+    /** What the renderer says it can receive, from ConnectionManager. */
+    public static String getProtocolInfo(Renderer r) {
+        if (r.cmControl == null) return "";
+        try {
+            String resp = call(r.cmControl, r.cmType, "GetProtocolInfo", "");
+            String sink = tag(resp, "Sink");
+            if (sink == null) return "";
+            sink = sink.trim();
+            return sink.length() > 300 ? sink.substring(0, 300) : sink;
+        } catch (Exception e) {
+            return "GetProtocolInfo فشل: " + e.getMessage();
+        }
     }
 }

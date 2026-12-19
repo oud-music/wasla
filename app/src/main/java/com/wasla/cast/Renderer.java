@@ -9,6 +9,8 @@ public class Renderer {
     public String avType = "urn:schemas-upnp-org:service:AVTransport:1";
     public String rcControl = null;
     public String rcType = "urn:schemas-upnp-org:service:RenderingControl:1";
+    public String cmControl = null;
+    public String cmType = "urn:schemas-upnp-org:service:ConnectionManager:1";
 
     @Override
     public String toString() {
