@@ -280,6 +280,12 @@ public class MainActivity extends Activity implements CastService.Listener {
         playLp.topMargin = dp(26);
         root.addView(play, playLp);
 
+        TextView test = view("اختبار سريع بملف صغير", 12, Fonts.regular(this), MUTED);
+        test.setGravity(Gravity.CENTER);
+        test.setPadding(0, dp(12), 0, 0);
+        test.setOnClickListener(v -> quickTest());
+        root.addView(test);
+
         TextView close = view("اقفل البث", 12, Fonts.regular(this), FAINT);
         close.setGravity(Gravity.CENTER);
         close.setPadding(0, dp(14), 0, 0);
@@ -525,19 +531,9 @@ public class MainActivity extends Activity implements CastService.Listener {
         tvTv.setText(t.label);
     }
 
-    private void play() {
-        if (videoUri == null) {
-            toast("اختار فيديو الأول");
-            return;
-        }
-        if (selected == null) {
-            toast("دوّر على التليفزيون الأول");
-            return;
-        }
+    private Intent castIntent() {
         Intent i = new Intent(this, CastService.class);
         i.setAction(CastService.ACTION_START);
-        i.putExtra("uri", videoUri.toString());
-        i.putExtra("name", videoName);
         if (selected.app) {
             i.putExtra("kind", "app");
             i.putExtra("recvHost", selected.receiver.host);
@@ -555,12 +551,62 @@ public class MainActivity extends Activity implements CastService.Listener {
         i.putStringArrayListExtra("playlist", playlistUris);
         i.putStringArrayListExtra("names", playlistNames);
         i.putExtra("index", playlistIndex);
+        return i;
+    }
+
+    private void play() {
+        if (videoUri == null) {
+            toast("اختار فيديو الأول");
+            return;
+        }
+        if (selected == null) {
+            toast("دوّر على الشاشة الأول");
+            return;
+        }
+        Intent i = castIntent();
+        i.putExtra("uri", videoUri.toString());
+        i.putExtra("name", videoName);
         if (Build.VERSION.SDK_INT >= 26) {
             startForegroundService(i);
         } else {
             startService(i);
         }
         status("ببعت " + videoName + " على " + selected.label + "…", null);
+    }
+
+    /** Cast a tiny bundled clip: the quickest way to tell a TV problem from a file problem. */
+    private void quickTest() {
+        if (selected == null) {
+            toast("دوّر على الشاشة واختارها الأول");
+            return;
+        }
+        try {
+            java.io.File out = new java.io.File(getCacheDir(), "test.mp4");
+            if (!out.exists() || out.length() == 0) {
+                java.io.InputStream in = getAssets().open("test.mp4");
+                java.io.FileOutputStream fos = new java.io.FileOutputStream(out);
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    fos.write(buf, 0, n);
+                }
+                fos.close();
+                in.close();
+            }
+            Intent i = castIntent();
+            i.putStringArrayListExtra("playlist", new ArrayList<String>());
+            i.putStringArrayListExtra("names", new ArrayList<String>());
+            i.putExtra("index", 0);
+            i.putExtra("testPath", out.getAbsolutePath());
+            if (Build.VERSION.SDK_INT >= 26) {
+                startForegroundService(i);
+            } else {
+                startService(i);
+            }
+            status("ببعت ملف الاختبار الصغير على " + selected.label + "…", null);
+        } catch (Exception e) {
+            toast("مش قادر أجهّز ملف الاختبار");
+        }
     }
 
     private void seek(long deltaMs) {

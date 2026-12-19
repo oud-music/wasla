@@ -112,7 +112,9 @@ public class CastService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_START.equals(intent.getAction())) {
             startForeground(NOTIF_ID, buildNotification());
-            String uriStr = intent.getStringExtra("uri");
+            String testPath = intent.getStringExtra("testPath");
+            String uriStr = testPath != null ? Uri.fromFile(new java.io.File(testPath)).toString()
+                    : intent.getStringExtra("uri");
             if (uriStr != null) {
                 videoUri = Uri.parse(uriStr);
                 videoName = intent.getStringExtra("name");
@@ -549,7 +551,7 @@ public class CastService extends Service {
                     status("الموبايل مش متوصل بواي فاي", "مفيش IP للواي فاي");
                     return;
                 }
-                String url = "http://" + hostIp + ":" + hostPort + "/" + Net.encodePath(videoName);
+                String url = "http://" + hostIp + ":" + hostPort + server.getUrlPath();
                 log("الفيديو على: " + url + " (" + (server.getLength() / (1024 * 1024)) + " ميجا)");
                 status("بجهّز " + videoName + " على " + tv.friendlyName + "…");
                 if (appMode) {
@@ -567,28 +569,61 @@ public class CastService extends Service {
                         Soap.play(tv);
                     } catch (Exception playError) {
                         log("Play رفض الأمر: " + shortMsg(playError) + " — بجرب بميتاداتا DLNA");
-                        Soap.setUriWithMeta(tv, url, server.getMime(), videoName);
-                        Thread.sleep(400);
-                        Soap.play(tv);
+                        try {
+                            Soap.setUriWithMeta(tv, url, server.getMime(), videoName);
+                            Thread.sleep(400);
+                            Soap.play(tv);
+                        } catch (Exception second) {
+                            log("برضه رفض: " + shortMsg(second) + " — بجرب بروتوكول مفتوح");
+                            Soap.setUriWithMetaAny(tv, url, videoName);
+                            Thread.sleep(400);
+                            Soap.play(tv);
+                        }
                     }
                     watchFetch();
                     casting = true;
                     paused = false;
-                    postPlaying(true);
                     startSyncLoop();
                     if ("phone".equals(mode)) {
                         startPhoneAudio();
                     } else {
                         restoreTvSound();
                     }
+                    verifyPlayback();
                 }
-                status("شغّال على " + tv.friendlyName);
             } catch (Exception e) {
                 Log.w(TAG, "cast " + e);
-                status("التليفزيون رفض التشغيل: " + shortMsg(e));
+                status("مش عارف أبعت الفيديو: " + shortMsg(e));
                 log("تفاصيل: " + e);
             }
         });
+    }
+
+    /**
+     * The TV is only "playing" once its own clock moves. Saying so before that is
+     * what made an empty screen look like a working cast.
+     */
+    private void verifyPlayback() {
+        for (int i = 0; i < 12; i++) {
+            try {
+                Thread.sleep(800);
+            } catch (InterruptedException e) {
+                return;
+            }
+            long pos = Soap.position(tv);
+            if (pos > 0) {
+                postPlaying(true);
+                status("شغّال على " + tv.friendlyName);
+                return;
+            }
+        }
+        String state = Soap.transportState(tv);
+        long served = server == null ? 0 : server.getServedBytes();
+        postPlaying(false);
+        status("التليفزيون مش بيشغّل — حالته " + (state.isEmpty() ? "مجهولة" : state)
+                + " · اتبعت " + (served / (1024 * 1024)) + " ميجا");
+        log("ملف " + (server == null ? 0 : server.getLength() / (1024 * 1024)) + " ميجا · MIME "
+                + (server == null ? "?" : server.getMime()));
     }
 
     /** Nine seconds after Play: did the TV ever pull the file from this phone? */
@@ -601,6 +636,9 @@ public class CastService extends Service {
             }
             if (casting && !appMode && server != null && server.getServedBytes() == 0) {
                 log("التليفزيون مجابش الملف من الموبايل خالص — يا IP غلط، يا عزل بين الأجهزة على الراوتر، يا السيرفر مش واصل.");
+            } else if (casting && !appMode && server != null && server.getLength() > 2147483648L
+                    && server.getServedBytes() < 1024 * 1024) {
+                log("الملف أكبر من ٢ جيجا والتليفزيون وقف بعد أول ميجا — غالباً الريندرر بيفشل في الملفات الكبيرة. جرب الاختبار السريع.");
             }
         }, "wasla-fetch-watch");
         t.setDaemon(true);

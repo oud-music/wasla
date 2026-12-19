@@ -2,14 +2,15 @@ package com.wasla.cast;
 
 import android.content.ContentResolver;
 import android.content.Context;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
+import android.provider.OpenableColumns;
 import android.util.Log;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -18,78 +19,129 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Serves the chosen video file to the TV over plain HTTP with full Range support.
- * Range handling is what keeps a renderer from stalling or restarting every minute.
+ * Serves the chosen video to the TV over plain HTTP with full Range support.
+ * The file is opened through the ContentResolver every request, so a content://
+ * URI from the system picker works exactly like a real file path.
  */
 public class HttpFileServer {
+
+    public interface RequestLog {
+        void onRequest(String summary, long bytes);
+    }
 
     private static final String TAG = "Wasla";
     private static final int BASE_PORT = 8790;
     private static final int MAX_CONNECTIONS = 8;
 
     private final ContentResolver cr;
-    private final Context ctx;
     private volatile Uri uri;
     private volatile String mime;
+    private volatile String displayName;
     private volatile long length;
 
     private ServerSocket server;
     private Thread acceptThread;
     private volatile boolean running = false;
-    private volatile RequestLog requestLog;
-    private final java.util.concurrent.atomic.AtomicLong served = new java.util.concurrent.atomic.AtomicLong();
     private int port = -1;
     private final AtomicInteger active = new AtomicInteger(0);
+    private volatile RequestLog requestLog;
+    private final AtomicLong served = new AtomicLong();
 
-    public interface RequestLog {
-        void onRequest(String summary, long bytes);
+    public HttpFileServer(Context ctx, Uri uri) throws IOException {
+        this.cr = ctx.getApplicationContext().getContentResolver();
+        setFile(uri);
     }
 
-    public void setRequestLog(RequestLog l) {
-        requestLog = l;
+    /** Point the same server (same port, same URL) at another file. */
+    public synchronized void setFile(Uri newUri) throws IOException {
+        this.uri = newUri;
+        this.displayName = queryName(newUri);
+        this.mime = queryMime(newUri);
+        this.length = querySize(newUri);
+        if (length <= 0) {
+            throw new IOException("حجم الفيديو مش معروف للتطبيق");
+        }
     }
 
-    public long getServedBytes() {
-        return served.get();
+    public long getLength() {
+        return length;
     }
 
     public String getMime() {
         return mime;
     }
 
-    public HttpFileServer(Context ctx, Uri uri) throws IOException {
-        this.ctx = ctx.getApplicationContext();
-        this.cr = this.ctx.getContentResolver();
-        setFile(uri);
+    public String getDisplayName() {
+        return displayName;
     }
 
-    /** Point the same server (same port, same URL shape) at another file. */
-    public synchronized void setFile(Uri newUri) throws IOException {
-        String type = cr.getType(newUri);
-        if (type == null || !type.startsWith("video/")) {
-            type = guess(newUri.getLastPathSegment());
-        }
-        long size = sizeOf(newUri);
-        if (size <= 0) {
-            throw new IOException("مش قادر أقرا حجم الفيديو");
-        }
-        this.uri = newUri;
-        this.mime = type == null ? "video/mp4" : type;
-        this.length = size;
+    public long getServedBytes() {
+        return served.get();
     }
 
-    private long sizeOf(Uri u) {
+    public void setRequestLog(RequestLog l) {
+        requestLog = l;
+    }
+
+    /** A plain ASCII path with no encoding at all: /v/1.mp4 */
+    public String getUrlPath() {
+        String ext = extensionOf(displayName);
+        if (ext == null) ext = extensionForMime(mime);
+        return "/v/1." + ext;
+    }
+
+    // ---- file facts ----
+
+    private String queryName(Uri u) {
+        Cursor c = null;
+        try {
+            c = cr.query(u, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null);
+            if (c != null && c.moveToFirst()) {
+                String n = c.getString(0);
+                if (n != null && !n.isEmpty()) return n;
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        String last = u.getLastPathSegment();
+        return last == null ? "video" : last;
+    }
+
+    private String queryMime(Uri u) {
+        String type = null;
+        try {
+            type = cr.getType(u);
+        } catch (Exception ignored) {
+        }
+        if (type == null || !type.startsWith("video/") || type.contains("octet-stream")) {
+            String guessed = mimeForName(displayName);
+            if (guessed != null) type = guessed;
+        }
+        return type == null ? "video/mp4" : type;
+    }
+
+    /** Size from the provider's own columns first, then the file descriptor. */
+    private long querySize(Uri u) {
+        Cursor c = null;
+        try {
+            c = cr.query(u, new String[]{OpenableColumns.SIZE}, null, null, null);
+            if (c != null && c.moveToFirst() && !c.isNull(0)) {
+                long s = c.getLong(0);
+                if (s > 0) return s;
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
         ParcelFileDescriptor pfd = null;
         try {
             pfd = cr.openFileDescriptor(u, "r");
-            if (pfd == null) return -1;
-            long s = pfd.getStatSize();
-            if (s > 0) return s;
-            return -1;
-        } catch (Exception e) {
-            return -1;
+            if (pfd != null && pfd.getStatSize() > 0) return pfd.getStatSize();
+        } catch (Exception ignored) {
         } finally {
             if (pfd != null) {
                 try {
@@ -98,7 +150,60 @@ public class HttpFileServer {
                 }
             }
         }
+        return -1;
     }
+
+    private static String extensionOf(String name) {
+        if (name == null) return null;
+        int dot = name.lastIndexOf('.');
+        if (dot < 0 || dot == name.length() - 1) return null;
+        String ext = name.substring(dot + 1).toLowerCase(Locale.US);
+        return ext.matches("[a-z0-9]{1,5}") ? ext : null;
+    }
+
+    private static String extensionForMime(String m) {
+        String t = m == null ? "" : m.toLowerCase(Locale.US);
+        if (t.contains("matroska")) return "mkv";
+        if (t.contains("webm")) return "webm";
+        if (t.contains("x-msvideo")) return "avi";
+        if (t.contains("quicktime")) return "mov";
+        if (t.contains("mp2t")) return "ts";
+        if (t.contains("3gpp")) return "3gp";
+        if (t.contains("x-flv")) return "flv";
+        if (t.contains("mpeg")) return "mpg";
+        return "mp4";
+    }
+
+    private static String mimeForName(String name) {
+        String ext = extensionOf(name);
+        if (ext == null) return null;
+        switch (ext) {
+            case "mkv":
+                return "video/x-matroska";
+            case "webm":
+                return "video/webm";
+            case "avi":
+                return "video/x-msvideo";
+            case "mov":
+                return "video/quicktime";
+            case "ts":
+                return "video/mp2t";
+            case "3gp":
+                return "video/3gpp";
+            case "flv":
+                return "video/x-flv";
+            case "mpg":
+            case "mpeg":
+                return "video/mpeg";
+            case "m4v":
+            case "mp4":
+                return "video/mp4";
+            default:
+                return null;
+        }
+    }
+
+    // ---- server ----
 
     public synchronized int start() throws IOException {
         if (running) return port;
@@ -122,14 +227,6 @@ public class HttpFileServer {
         acceptThread.setDaemon(true);
         acceptThread.start();
         return port;
-    }
-
-    public int getPort() {
-        return port;
-    }
-
-    public long getLength() {
-        return length;
     }
 
     public synchronized void stop() {
@@ -181,8 +278,14 @@ public class HttpFileServer {
             }
             String[] lines = head.split("\r\n");
             String method = lines.length > 0 ? lines[0].trim() : "GET";
+            String path = "/";
+            if (lines.length > 0 && lines[0].contains(" ")) {
+                String[] bits = lines[0].split(" ");
+                if (bits.length > 1) path = bits[1];
+            }
+            long total = length;
             long start = 0;
-            long end = length - 1;
+            long end = total - 1;
             boolean partial = false;
             for (int i = 1; i < lines.length; i++) {
                 int c = lines[i].indexOf(':');
@@ -190,11 +293,12 @@ public class HttpFileServer {
                 String k = lines[i].substring(0, c).trim().toLowerCase(Locale.US);
                 String v = lines[i].substring(c + 1).trim();
                 if (k.equals("range")) {
-                    long[] r = parseRange(v);
+                    long[] r = parseRange(v, total);
                     if (r == null) {
                         writeSimple(s, "HTTP/1.1 416 Range Not Satisfiable\r\n"
-                                + "Content-Range: bytes */" + length + "\r\n"
+                                + "Content-Range: bytes */" + total + "\r\n"
                                 + "Content-Length: 0\r\nConnection: close\r\n\r\n");
+                        logRequest(method + " " + path + " → 416", 0);
                         return;
                     }
                     start = r[0];
@@ -211,28 +315,27 @@ public class HttpFileServer {
             h.append("Accept-Ranges: bytes\r\n");
             if (partial) {
                 h.append("Content-Range: bytes ").append(start).append("-").append(end)
-                        .append("/").append(length).append("\r\n");
+                        .append("/").append(total).append("\r\n");
             }
+            h.append("Content-Disposition: attachment; filename=\"video.")
+                    .append(extensionForMime(mime)).append("\"\r\n");
             h.append("transferMode.dlna.org: Streaming\r\n");
             h.append("contentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0;"
                     + "DLNA.ORG_FLAGS=01700000000000000000000000000000\r\n");
             h.append("Connection: close\r\n\r\n");
             out.write(h.toString().getBytes("UTF-8"));
 
-            RequestLog rl = requestLog;
-            if (rl != null) {
-                rl.onRequest(method + (partial ? " range " + start + "-" + end : " full") + " " + len, 0);
-            }
+            long written = 0;
             if (!method.toUpperCase(Locale.US).startsWith("HEAD")) {
-                ParcelFileDescriptor pfd = cr.openFileDescriptor(uri, "r");
-                if (pfd == null) throw new IOException("can't open video");
-                FileInputStream fis = new FileInputStream(pfd.getFileDescriptor());
+                InputStream file = null;
                 try {
+                    file = cr.openInputStream(uri);
+                    if (file == null) throw new IOException("can't open the video");
                     long skipped = 0;
                     while (skipped < start) {
-                        long n = fis.skip(start - skipped);
+                        long n = file.skip(start - skipped);
                         if (n <= 0) {
-                            if (fis.read() < 0) break;
+                            if (file.read() < 0) break;
                             n = 1;
                         }
                         skipped += n;
@@ -240,25 +343,26 @@ public class HttpFileServer {
                     byte[] buf = new byte[64 * 1024];
                     long remaining = len;
                     while (remaining > 0 && running) {
-                        int r = fis.read(buf, 0, (int) Math.min(buf.length, remaining));
+                        int r = file.read(buf, 0, (int) Math.min(buf.length, remaining));
                         if (r < 0) break;
                         out.write(buf, 0, r);
                         remaining -= r;
+                        written += r;
                     }
-                    served.addAndGet(len - remaining);
                 } finally {
-                    try {
-                        fis.close();
-                    } catch (IOException ignored) {
-                    }
-                    try {
-                        pfd.close();
-                    } catch (IOException ignored) {
+                    if (file != null) {
+                        try {
+                            file.close();
+                        } catch (IOException ignored) {
+                        }
                     }
                 }
             }
+            served.addAndGet(written);
             out.flush();
             s.close();
+            logRequest(method + " " + path + " → " + (partial ? "206" : "200") + " "
+                    + (written / (1024 * 1024)) + " ميجا", written);
         } catch (Exception e) {
             Log.w(TAG, "http " + e);
             try {
@@ -266,6 +370,11 @@ public class HttpFileServer {
             } catch (IOException ignored) {
             }
         }
+    }
+
+    private void logRequest(String line, long bytes) {
+        RequestLog rl = requestLog;
+        if (rl != null) rl.onRequest(line, bytes);
     }
 
     private void writeSimple(Socket s, String resp) {
@@ -293,7 +402,7 @@ public class HttpFileServer {
     }
 
     /** "bytes=start-end" / "bytes=start-" / "bytes=-suffix" into {start,end}. Null when unsatisfiable. */
-    private long[] parseRange(String value) {
+    private long[] parseRange(String value, long total) {
         String v = value.trim().toLowerCase(Locale.US);
         if (!v.startsWith("bytes=")) return null;
         v = v.substring(6).trim();
@@ -307,31 +416,17 @@ public class HttpFileServer {
             if (a.isEmpty()) {
                 long suffix = Long.parseLong(b);
                 if (suffix <= 0) return null;
-                long start = Math.max(0, length - suffix);
-                return new long[]{start, length - 1};
+                long start = Math.max(0, total - suffix);
+                return new long[]{start, total - 1};
             }
             long start = Long.parseLong(a);
-            long end = b.isEmpty() ? length - 1 : Long.parseLong(b);
-            if (start >= length) return null;
-            if (end >= length) end = length - 1;
+            long end = b.isEmpty() ? total - 1 : Long.parseLong(b);
+            if (start >= total) return null;
+            if (end >= total) end = total - 1;
             if (end < start) return null;
             return new long[]{start, end};
         } catch (NumberFormatException e) {
             return null;
         }
-    }
-
-    private static String guess(String name) {
-        if (name == null) return "video/mp4";
-        String n = name.toLowerCase(Locale.US);
-        if (n.endsWith(".mkv")) return "video/x-matroska";
-        if (n.endsWith(".mp4") || n.endsWith(".m4v")) return "video/mp4";
-        if (n.endsWith(".webm")) return "video/webm";
-        if (n.endsWith(".avi")) return "video/x-msvideo";
-        if (n.endsWith(".mov")) return "video/quicktime";
-        if (n.endsWith(".ts")) return "video/mp2t";
-        if (n.endsWith(".3gp")) return "video/3gpp";
-        if (n.endsWith(".flv")) return "video/x-flv";
-        return "video/mp4";
     }
 }
