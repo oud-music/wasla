@@ -88,6 +88,7 @@ public class CastService extends Service {
     private volatile boolean appPlaying = false;
     private volatile float tvVolume = 0.8f;
     private volatile boolean pushing = false;
+    private volatile int pushGen = 0;
 
     private PowerManager.WakeLock wake;
     private WifiManager.WifiLock wifi;
@@ -115,6 +116,8 @@ public class CastService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_START.equals(intent.getAction())) {
             startForeground(NOTIF_ID, buildNotification());
+            pushGen++;
+            pushing = false;
             String testPath = intent.getStringExtra("testPath");
             String uriStr = testPath != null ? Uri.fromFile(new java.io.File(testPath)).toString()
                     : intent.getStringExtra("uri");
@@ -503,7 +506,10 @@ public class CastService extends Service {
     private void startPush() {
         if (pushing) return;
         pushing = true;
-        log("الشاشة طلبت الدفع — ببعت الفيديو من الموبايل للشاشة على طول");
+        final int gen = pushGen;
+        final String name = videoName;
+        final long declaredSize = server == null ? -1 : server.getLength();
+        log("الشاشة طلبت الدفع — هبعت " + name + " (" + (declaredSize / (1024 * 1024)) + " ميجا)");
         new Thread(() -> {
             java.net.Socket s = null;
             try {
@@ -523,16 +529,22 @@ public class CastService extends Service {
                 long lastLog = 0;
                 int n;
                 while ((n = in.read(buf)) > 0) {
+                    if (gen != pushGen) {
+                        log("وقفت دفع قديم بعد " + (sent / (1024 * 1024)) + " ميجا");
+                        break;
+                    }
                     out.write(buf, 0, n);
                     sent += n;
                     if (sent - lastLog >= 32L * 1024 * 1024) {
                         lastLog = sent;
-                        log("دفعت " + (sent / (1024 * 1024)) + " ميجا");
+                        log("دفعت " + (sent / (1024 * 1024)) + " ميجا من "
+                                + (declaredSize / (1024 * 1024)) + " ميجا");
                     }
                 }
                 out.flush();
                 in.close();
-                log("خلصت الدفع: " + (sent / (1024 * 1024)) + " ميجا");
+                log("خلصت الدفع: " + (sent / (1024 * 1024)) + " ميجا"
+                        + (declaredSize > 0 ? " من " + (declaredSize / (1024 * 1024)) : ""));
             } catch (Exception e) {
                 log("الدفع فشل: " + shortMsg(e));
             } finally {

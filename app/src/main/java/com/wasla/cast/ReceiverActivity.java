@@ -44,9 +44,8 @@ import java.util.Locale;
  * no on-screen controls, and reports its position every half second so the phone can
  * line its own audio up with the picture.
  *
- * It first lets the phone serve the file (the TV pulls). If the TV cannot reach the
- * phone at all, the phone pushes the bytes down a socket instead and the TV plays the
- * growing local copy.
+ * Pull first (the TV fetches from the phone), push if that fails (the phone sends the
+ * bytes), and a small status line that says exactly what is happening.
  */
 public class ReceiverActivity extends Activity {
 
@@ -54,8 +53,9 @@ public class ReceiverActivity extends Activity {
     private static final int TEXT = 0xFFF2F3F5;
     private static final int FAINT = 0xFF6A6F77;
     private static final int ACCENT = 0xFF4CD08A;
+    private static final int ERROR = 0xFFFF7A6B;
 
-    private TextView tvName, tvState, tvHint;
+    private TextView tvName, tvState, tvHint, tvInfo;
     private SurfaceView surfaceView;
     private SurfaceHolder holder;
 
@@ -76,6 +76,7 @@ public class ReceiverActivity extends Activity {
     private volatile long downloaded = 0;
     private volatile long expected = -1;
     private volatile boolean receiving = false;
+    private volatile boolean playedLocalFile = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -139,6 +140,13 @@ public class ReceiverActivity extends Activity {
         root.addView(idle, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        tvInfo = view("", 12, Fonts.light(this), FAINT);
+        tvInfo.setPadding(dp(24), dp(14), dp(24), dp(18));
+        FrameLayout.LayoutParams infoLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        infoLp.gravity = Gravity.BOTTOM;
+        root.addView(tvInfo, infoLp);
+
         setContentView(root);
         surfaceView.setVisibility(View.GONE);
     }
@@ -154,6 +162,13 @@ public class ReceiverActivity extends Activity {
 
     private int dp(int v) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
+    }
+
+    private void setInfo(final String line, final boolean error) {
+        runOnUiThread(() -> {
+            tvInfo.setText(line);
+            tvInfo.setTextColor(error ? ERROR : FAINT);
+        });
     }
 
     @Override
@@ -257,7 +272,7 @@ public class ReceiverActivity extends Activity {
         if ("load".equals(c)) {
             final String url = cmd.optString("url", "");
             if (!url.isEmpty()) {
-                runOnUiThread(() -> startVideo(url));
+                runOnUiThread(() -> startVideo(url, "سحب من الموبايل"));
                 startPullWatchdog(url);
             }
         } else if ("play".equals(c)) {
@@ -352,7 +367,7 @@ public class ReceiverActivity extends Activity {
                 sendToPhone(o);
             } catch (Exception ignored) {
             }
-            runOnUiThread(() -> tvState.setText("بستنى الموبايل يبعت الفيديو…"));
+            setInfo("مش قادر أسحب من الموبايل — طلبت منه يبعت الملف", false);
         }, "wasla-pull-watch").start();
     }
 
@@ -378,6 +393,7 @@ public class ReceiverActivity extends Activity {
 
     private void receiveStream(Socket s) {
         FileOutputStream fos = null;
+        String name = "video";
         try {
             InputStream in = new BufferedInputStream(s.getInputStream(), 128 * 1024);
             String header = readLine(in);
@@ -385,6 +401,7 @@ public class ReceiverActivity extends Activity {
             try {
                 JSONObject o = new JSONObject(header);
                 size = o.optLong("size", -1);
+                name = o.optString("name", name);
             } catch (Exception ignored) {
             }
             expected = size;
@@ -393,25 +410,37 @@ public class ReceiverActivity extends Activity {
             streamFile = f;
             downloaded = 0;
             receiving = true;
+            playedLocalFile = false;
+            setInfo("بيستقبل " + name + " · ٠ / " + mb(size), false);
             fos = new FileOutputStream(f);
             final boolean[] started = {false};
             byte[] buf = new byte[64 * 1024];
             long total = 0;
+            long lastInfo = 0;
             int n;
             while (running && (n = in.read(buf)) > 0) {
                 fos.write(buf, 0, n);
                 total += n;
                 downloaded = total;
+                if (total - lastInfo >= 4L * 1024 * 1024) {
+                    lastInfo = total;
+                    setInfo("بيستقبل " + name + " · " + mb(total) + " / " + mb(size), false);
+                }
                 if (!started[0] && total >= 4 * 1024 * 1024) {
                     started[0] = true;
-                    runOnUiThread(() -> startVideo("http://127.0.0.1:8801/v/1.mp4"));
+                    runOnUiThread(() -> startVideo("http://127.0.0.1:8801/v/1.mp4", "تشغيل من الملف اللي بيوصل"));
                 }
             }
             receiving = false;
+            setInfo("خلص الاستقبال: " + mb(total) + " · بيشغّل", false);
             if (!started[0] && total > 0) {
-                runOnUiThread(() -> startVideo("http://127.0.0.1:8801/v/1.mp4"));
+                runOnUiThread(() -> startVideo("http://127.0.0.1:8801/v/1.mp4", "تشغيل من الملف الكامل"));
+            } else {
+                runOnUiThread(this::retryLocalFileIfIdle);
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            receiving = false;
+            setInfo("الاستقبال وقف: " + e.getClass().getSimpleName() + " " + e.getMessage(), true);
         } finally {
             receiving = false;
             if (fos != null) {
@@ -425,6 +454,26 @@ public class ReceiverActivity extends Activity {
             } catch (Exception ignored) {
             }
         }
+    }
+
+    /** After a finished transfer, if the streaming player never started, play the file itself. */
+    private void retryLocalFileIfIdle() {
+        MediaPlayer mp = player;
+        boolean playing = false;
+        if (mp != null) {
+            try {
+                playing = mp.isPlaying() || mp.getCurrentPosition() > 0;
+            } catch (Exception ignored) {
+            }
+        }
+        if (playing || playedLocalFile) return;
+        File f = streamFile;
+        if (f == null || !f.exists() || f.length() == 0) {
+            setInfo("مفيش ملف اتستقبل", true);
+            return;
+        }
+        playedLocalFile = true;
+        startVideo(f.getAbsolutePath(), "تشغيل الملف مباشرة");
     }
 
     // ---- local server for the growing file ----
@@ -455,14 +504,17 @@ public class ReceiverActivity extends Activity {
                 s.close();
                 return;
             }
+            String method = head.startsWith("HEAD") ? "HEAD" : "GET";
             long start = 0;
             long end = -1;
+            boolean hasRange = false;
             for (String line : head.split("\r\n")) {
                 int c = line.indexOf(':');
                 if (c <= 0) continue;
                 if (!line.substring(0, c).trim().toLowerCase(Locale.US).equals("range")) continue;
                 String v = line.substring(c + 1).trim().toLowerCase(Locale.US);
                 if (!v.startsWith("bytes=")) continue;
+                hasRange = true;
                 v = v.substring(6).trim();
                 int dash = v.indexOf('-');
                 if (dash < 0) continue;
@@ -481,41 +533,48 @@ public class ReceiverActivity extends Activity {
                 s.close();
                 return;
             }
-            if (end < 0 || end >= avail) end = avail - 1;
+            long total = expected > 0 ? expected : avail;
+            if (end < 0) end = hasRange ? avail - 1 : Math.max(avail, total) - 1;
+            if (end >= total) end = total - 1;
             long len = end - start + 1;
-            String total = expected > 0 ? String.valueOf(expected) : "*";
             OutputStream out = new BufferedOutputStream(s.getOutputStream(), 64 * 1024);
-            String headers = "HTTP/1.1 206 Partial Content\r\n"
-                    + "Content-Type: video/mp4\r\n"
-                    + "Content-Range: bytes " + start + "-" + end + "/" + total + "\r\n"
-                    + "Content-Length: " + len + "\r\n"
-                    + "Accept-Ranges: bytes\r\n"
-                    + "Connection: close\r\n\r\n";
-            out.write(headers.getBytes("UTF-8"));
-            File f = streamFile;
-            if (f == null) {
-                s.close();
-                return;
+            StringBuilder h = new StringBuilder();
+            h.append(hasRange ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n");
+            h.append("Content-Type: video/mp4\r\n");
+            if (hasRange) {
+                h.append("Content-Range: bytes ").append(start).append("-").append(end)
+                        .append("/").append(expected > 0 ? String.valueOf(expected) : "*").append("\r\n");
             }
-            RandomAccessFile raf = new RandomAccessFile(f, "r");
-            try {
-                raf.seek(start);
-                byte[] buf = new byte[64 * 1024];
-                long remaining = len;
-                while (remaining > 0 && running) {
-                    int r = raf.read(buf, 0, (int) Math.min(buf.length, remaining));
-                    if (r < 0) {
-                        if (receiving) {
-                            Thread.sleep(30);
-                            continue;
-                        }
-                        break;
-                    }
-                    out.write(buf, 0, r);
-                    remaining -= r;
+            h.append("Content-Length: ").append(len).append("\r\n");
+            h.append("Accept-Ranges: bytes\r\n");
+            h.append("Connection: close\r\n\r\n");
+            out.write(h.toString().getBytes("UTF-8"));
+            if (!"HEAD".equals(method)) {
+                File f = streamFile;
+                if (f == null) {
+                    s.close();
+                    return;
                 }
-            } finally {
-                raf.close();
+                RandomAccessFile raf = new RandomAccessFile(f, "r");
+                try {
+                    raf.seek(start);
+                    byte[] buf = new byte[64 * 1024];
+                    long remaining = len;
+                    while (remaining > 0 && running) {
+                        int r = raf.read(buf, 0, (int) Math.min(buf.length, remaining));
+                        if (r < 0) {
+                            if (receiving) {
+                                Thread.sleep(30);
+                                continue;
+                            }
+                            break;
+                        }
+                        out.write(buf, 0, r);
+                        remaining -= r;
+                    }
+                } finally {
+                    raf.close();
+                }
             }
             out.flush();
             s.close();
@@ -550,19 +609,24 @@ public class ReceiverActivity extends Activity {
 
     // ---- playback ----
 
-    private void startVideo(String url) {
+    private void startVideo(String source, String how) {
         stopPlayer();
         surfaceView.setVisibility(View.VISIBLE);
         tvName.setVisibility(View.GONE);
         tvState.setVisibility(View.GONE);
         tvHint.setVisibility(View.GONE);
+        setInfo(how + " · " + source, false);
         try {
             MediaPlayer mp = new MediaPlayer();
             mp.setAudioAttributes(new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
                     .build());
-            mp.setDataSource(url);
+            if (source.startsWith("/")) {
+                mp.setDataSource(source);
+            } else {
+                mp.setDataSource(source);
+            }
             mp.setOnPreparedListener(p -> {
                 try {
                     if (holder != null && holder.getSurface() != null && holder.getSurface().isValid()) {
@@ -570,22 +634,25 @@ public class ReceiverActivity extends Activity {
                     }
                     p.setVolume(volume, volume);
                     p.start();
-                } catch (Exception ignored) {
+                    setInfo(how + " · شغّال · " + p.getDuration() / 1000 + " ثانية", false);
+                } catch (Exception e) {
+                    setInfo("خطأ في التشغيل: " + e.getClass().getSimpleName() + " " + e.getMessage(), true);
                 }
             });
             mp.setOnCompletionListener(p -> runOnUiThread(this::showIdle));
             mp.setOnErrorListener((p, what, extra) -> {
-                runOnUiThread(() -> {
-                    showIdle();
-                    tvState.setText("مش قادر أشغل الفيديو");
-                });
+                setInfo("المشغّل رفض (" + what + "/" + extra + ") · " + how, true);
+                if (!playedLocalFile && streamFile != null && streamFile.exists()
+                        && !receiving && streamFile.length() > 0) {
+                    playedLocalFile = true;
+                    runOnUiThread(() -> startVideo(streamFile.getAbsolutePath(), "تشغيل الملف مباشرة"));
+                }
                 return true;
             });
             player = mp;
             mp.prepareAsync();
         } catch (Exception e) {
-            showIdle();
-            tvState.setText("مش قادر أفتح الفيديو");
+            setInfo("مش قادر أفتح المصدر: " + e.getClass().getSimpleName() + " " + e.getMessage(), true);
         }
     }
 
@@ -672,5 +739,10 @@ public class ReceiverActivity extends Activity {
         }
         client = null;
         clientOut = null;
+    }
+
+    private static String mb(long bytes) {
+        if (bytes <= 0) return "؟";
+        return (bytes / (1024 * 1024)) + " ميجا";
     }
 }
